@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,8 +64,10 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   });
   await app.register(rateLimit, { max: 600, timeWindow: "1 minute", allowList: (req) => req.url === "/api/stream" });
 
+  // Compared in constant time, so response timing cannot reveal how much of a guess was right.
+  const sameToken = (a: string, b: string) => timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
   const requireAdmin = (token: string | undefined) => {
-    if (adminToken && token !== `Bearer ${adminToken}`) {
+    if (adminToken && !sameToken(token ?? "", `Bearer ${adminToken}`)) {
       const err = new Error("Admin token required") as Error & { statusCode: number };
       err.statusCode = 401;
       throw err;

@@ -97,6 +97,18 @@ Engine tests include a brute-force check that the threshold optimiser finds the 
 
 `apps/api` is a separate real-time scoring service (Fastify): score a payment or a batch, stream decisions, record analyst labels, retrain a challenger. Its model uses behavioural features the public data doesn't have, so it is trained on a simulated payment history (`npm run train`).
 
+## Limits
+
+- The public-data results come from one 2013 European card dataset with 492 frauds in 284,807 payments. Another market, year or fraud mix will behave differently.
+- The cost figures use the costs you enter. They are only as true as those inputs.
+- The real-time service (`apps/api`) is trained on simulated traffic, because the public data has no behavioural features. Treat its scores as a demonstration of the method.
+- Dispute reason codes cover Visa, Mastercard, American Express and Discover as listed above, and nothing else.
+- The service has no sign-in. Without `ADMIN_TOKEN`, its write routes are open. See [SECURITY.md](SECURITY.md).
+
+## Why TypeScript
+
+The engine that picks thresholds, sizes teams and prices every choice runs the same code in the browser, in the tests and in the API, so a number on screen can be reproduced exactly by `npm test`. Strict types keep the transaction, score and cost shapes identical across the parser, the optimiser and the service, and the brute-force optimiser check in the tests would not be practical if the browser and the server used different implementations.
+
 ## Licence
 
 Code: MIT. Payment data: © ULB Machine Learning Group and Worldline, ODbL 1.0 with DbCL 1.0 contents ([publisher](https://www.kaggle.com/datasets/mlg-ulb/creditcardfraud), [file used](https://storage.googleapis.com/download.tensorflow.org/data/creditcard.csv)); `apps/web/public/replay.json` is a derived database offered under the same licence. Exchange rates: European Central Bank.
