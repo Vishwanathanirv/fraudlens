@@ -10,7 +10,7 @@ Read this first on every run. Update it last.
 5. If a usage limit stops the run, stop. The next scheduled run continues.
 
 ## Rules
-- Follow each repo's rules file (the markdown file in its root named for the agent). One dark theme, no italics, no personal details, no repo links in apps.
+- Follow each repo's RULES.md. One dark theme, no italics, no personal details, no repo links in apps.
 - Commit with `GIT_AUTHOR_EMAIL` and `GIT_COMMITTER_EMAIL` set to `150107806+Vishwanathanirv@users.noreply.github.com`. No co-author line.
 - Authorship is the owner's alone. No co-author lines, no "Generated with" lines, no tool or AI names in commits, pull requests, branches, code, docs or workflows. Push straight to main; open no pull requests. Add no workflow files.
 - Do not change an app's look. Add functions and fixes inside the existing layout.
@@ -36,4 +36,4 @@ Each repo is `Vishwanathanirv/<name>`. Keep a HANDOFF.md in each; create it when
 ## Next
 1. fraudlens: XLSX import in `import.tsx` and `engine` (parse in the worker, same column mapping as CSV, size cap, tests). Then update README.
 2. fraudlens: take fresh screenshots into `docs/screenshots/` and show them in README.
-3. Then for each next repo: read its README and rules file, run its tests, fix failures, find the biggest gap against real users' complaints, ship it, add screenshots, write its HANDOFF.md.
+3. Then for each next repo: read its README and RULES.md, run its tests, fix failures, find the biggest gap against real users' complaints, ship it, add screenshots, write its HANDOFF.md.
