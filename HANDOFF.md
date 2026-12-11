@@ -30,10 +30,11 @@ Read this first on every run. Update it last.
 Each repo is `Vishwanathanirv/<name>`. Keep a HANDOFF.md in each; create it when starting that project.
 
 ## Status
-- fraudlens: rules, labels, disputes, calibration, model comparison, drift, decision-record export and security policy are shipped.
+- fraudlens: rules, labels, disputes, calibration, model comparison, drift, decision-record export and security policy are shipped. Live section shipped: browser GBDT (36 of 294 trees, 50 KB), two-stage gatekeeper, exact TreeSHAP, idempotent retries, on simulated INR traffic (scripts/export-browser-model.ts builds the model; every figure shown comes from its stats block).
 - Others: shipped with security policy. Not yet audited this cycle.
 
 ## Next
-1. fraudlens: XLSX import in `import.tsx` and `engine` (parse in the worker, same column mapping as CSV, size cap, tests). Then update README.
+1. fraudlens, from the 70-pillar spec (Downloads): Live engine is done. Next in order: sliding-window store with rings and flash-sale normaliser, then four-zone router with Pareto cap and Auto-Optimize (hash keys t1,t2,t3,maxBps), then chaos lab injectors and fuzzer, then random-vs-out-of-time audit with PSI gauges, then analyst tools. Known: the gatekeeper misses 0.11% of fraud money on a fresh seed, just over the 0.1% bound; tighten or say so.
+2. fraudlens: XLSX import in `import.tsx` and `engine` (parse in the worker, same column mapping as CSV, size cap, tests).
 2. fraudlens: take fresh screenshots into `docs/screenshots/` and show them in README.
 3. Then for each next repo: read its README and RULES.md, run its tests, fix failures, find the biggest gap against real users' complaints, ship it, add screenshots, write its HANDOFF.md.

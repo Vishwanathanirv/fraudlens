@@ -18,6 +18,7 @@ import { canShow, currencyList, loadRates, moneyFormat, niceStep, rateBetween, t
 import { cheapest, DEFAULT_COSTS, DEFAULT_STAFFING, evaluate, type Costs, type Outcome, type Staffing, type Thresholds } from "./engine/policy";
 import { dimensions, segment, type Dimension } from "./engine/segments";
 import { Import } from "./import";
+import { LiveModule } from "./live";
 import { Amount, Choice, Count, Inline, MoneyCtx, pct, Section, Stat, useMoney, type Money } from "./ui";
 
 // Load every font subset up front (currency signs and accented letters live in the extended ones),
@@ -448,6 +449,7 @@ const NAV = [
   ["#calibration", "Calibration"],
   ["#models", "Models"],
   ["#drift", "Drift"],
+  ["#live", "Live"],
   ["#data", "Your data"],
   ["#method", "Method"],
 ] as const;
@@ -684,6 +686,10 @@ function App() {
               />
             </Section>
           )}
+
+          <Section id="live" kicker="Live" title="Score a stream, payment by payment.">
+            <LiveModule rates={rates} view={shown} />
+          </Section>
 
           <Section id="data" kicker="Your data" title="Run it on your own transactions.">
             <Import current={d} rates={rates} onLoad={(next, note) => switchData(next, note)} onReset={() => switchData(null)} />

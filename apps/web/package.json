@@ -21,6 +21,7 @@
     "vite": "^6.4.6"
   },
   "dependencies": {
+    "@fraudlens/core": "*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   }

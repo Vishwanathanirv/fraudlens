@@ -1,0 +1,260 @@
+import { useEffect, useMemo, useState } from "react";
+import { byEffect, explain, loadModel, score, timeBatches, type BrowserModel, type Explanation } from "./engine/gbdtScorer";
+import { moneyFormat, rateBetween, type Rates } from "./engine/money";
+import { buildStream, clock, type Stream, type StreamEvent } from "./engine/stream";
+import { Inline, MoneyCtx, pct, useMoney, type Money } from "./ui";
+
+const KEEP = 400;
+const ZONE: Record<StreamEvent["res"]["zone"], [string, string]> = {
+  approve: ["text-ash", "Approve"],
+  review: ["text-declined", "Review"],
+  block: ["text-lost", "Block"],
+};
+
+type Timing = { score: { median: number; worst: number }; shap: { median: number; worst: number } };
+
+/** Payments scored one by one in the browser: cascade, exact TreeSHAP, retries that change nothing. */
+export function LiveModule({ rates, view }: { rates: Rates | null; view: string }) {
+  const [model, setModel] = useState<BrowserModel | null>(null);
+  const [stream, setStream] = useState<Stream | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [events, setEvents] = useState<StreamEvent[]>([]);
+  const [running, setRunning] = useState(false);
+  const [rate, setRate] = useState(8);
+  const [only, setOnly] = useState<"all" | "flagged">("flagged");
+  const [pick, setPick] = useState<StreamEvent | null>(null);
+  const [counts, setCounts] = useState({ n: 0, gate: 0 });
+  const [timing, setTiming] = useState<Timing | null>(null);
+  const [retry, setRetry] = useState<string | null>(null);
+  const [, bump] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    loadModel()
+      .then((m) => {
+        if (!alive) return;
+        setModel(m);
+        // Building a week of history takes a moment: let the page paint first.
+        setTimeout(() => {
+          if (!alive) return;
+          const s = buildStream(m);
+          const sample = s.sample();
+          const t = {
+            score: timeBatches(() => {
+              for (let i = 0; i < 100; i++) score(m, sample[i % sample.length].x, sample[i % sample.length].amount);
+            }),
+            shap: timeBatches(() => {
+              for (let i = 0; i < 10; i++) explain(m, sample[i].x, sample[i].tx);
+            }, 12),
+          };
+          setTiming({ score: { median: t.score.median / 100, worst: t.score.worst / 100 }, shap: { median: t.shap.median / 10, worst: t.shap.worst / 10 } });
+          setStream(s);
+        }, 30);
+      })
+      .catch((e: Error) => alive && setError(e.message));
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!running || !stream) return;
+    const id = setInterval(() => {
+      const batch: StreamEvent[] = [];
+      for (let i = 0; i < Math.max(1, Math.round(rate / 4)); i++) {
+        const e = stream.next();
+        if (!e) {
+          setRunning(false);
+          break;
+        }
+        batch.push(e);
+      }
+      if (!batch.length) return;
+      setCounts((c) => ({ n: c.n + batch.length, gate: c.gate + batch.filter((e) => e.res.stage === "gate").length }));
+      setEvents((prev) => [...batch.reverse(), ...prev].slice(0, KEEP));
+    }, 250);
+    return () => clearInterval(id);
+  }, [running, stream, rate]);
+
+  const shown = useMemo(() => (only === "flagged" ? events.filter((e) => e.res.zone !== "approve") : events), [events, only]);
+  const current = pick ?? shown[0] ?? null;
+  const k = rateBetween(rates, "INR", view);
+  const money = useMemo<Money>(() => ({ view, k, fmt: moneyFormat(view) }), [view, k]);
+
+  if (error) return <p className="text-lost">{error}</p>;
+  if (!model || !stream) return <p className="text-smoke">Loading the model and a week of card history.</p>;
+  const s = model.stats;
+  return (
+    <MoneyCtx.Provider value={money}>
+      <div className="grid gap-12 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:gap-16">
+        <div>
+          <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2 text-[15px]">
+            <button className="link" onClick={() => setRunning((r) => !r)}>
+              {running ? "Pause" : events.length ? "Resume" : "Start the stream"}
+            </button>
+            <span className="text-ash">
+              <Inline value={rate} min={2} max={40} step={2} onChange={setRate} label="payments per second" /> per second
+            </span>
+            <span role="tablist" aria-label="Which payments" className="flex gap-4">
+              {(
+                [
+                  ["flagged", "Flagged"],
+                  ["all", "All"],
+                ] as const
+              ).map(([v, t]) => (
+                <button key={v} role="tab" aria-selected={only === v} onClick={() => setOnly(v)} className={`pb-1 ${only === v ? "border-b border-bone text-bone" : "text-smoke hover:text-ash"}`}>
+                  {t}
+                </button>
+              ))}
+            </span>
+          </div>
+          <table className="mt-6 w-full text-[15px]">
+            <thead>
+              <tr className="eyebrow text-left">
+                <th className="pb-3 font-normal">At</th>
+                <th className="pb-3 font-normal">Card</th>
+                <th className="pb-3 text-right font-normal">Amount</th>
+                <th className="pb-3 text-right font-normal">Risk</th>
+                <th className="pb-3 pl-6 font-normal">Decision</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.slice(0, 14).map((e) => {
+                const [tone, text] = ZONE[e.res.zone];
+                return (
+                  <tr key={e.tx.id} className={`queue-row cursor-pointer border-t border-rule-soft ${current?.tx.id === e.tx.id ? "bg-ground-2" : ""}`} onClick={() => setPick(e)} aria-selected={current?.tx.id === e.tx.id}>
+                    <td className="figure py-2.5 text-ash">{clock(e.tx.ts)}</td>
+                    <td className="figure py-2.5 text-ash">{e.tx.cardId.replace("card_", "")}</td>
+                    <td className="figure py-2.5 text-right">{money.fmt(e.tx.amount * k, 2)}</td>
+                    <td className="figure py-2.5 text-right text-ash">{pct(e.res.p, e.res.p < 0.1 ? 1 : 0)}</td>
+                    <td className={`py-2.5 pl-6 ${tone}`}>{text}</td>
+                  </tr>
+                );
+              })}
+              {!shown.length && (
+                <tr>
+                  <td colSpan={5} className="border-t border-rule-soft py-6 text-smoke">
+                    {events.length ? "Nothing flagged yet." : "No payments yet."}
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+          <p className="figure mt-6 text-[13px] text-smoke">
+            {counts.n.toLocaleString("en")} scored · {counts.n ? pct(counts.gate / counts.n, 0) : "0%"} cleared by the first {s.gate.trees} trees · {stream.duplicates()} retries ignored
+          </p>
+        </div>
+
+        <div>
+          {current ? (
+            <Detail
+              key={current.tx.id}
+              model={model}
+              e={current}
+              why={current.why ?? stream.explainEvent(current)}
+              retry={retry === current.tx.id}
+              onRetry={() => {
+                stream.resend(current.tx.id);
+                setRetry(current.tx.id);
+                bump((n) => n + 1);
+              }}
+            />
+          ) : (
+            <p className="text-smoke">Start the stream, then pick a payment.</p>
+          )}
+        </div>
+      </div>
+
+      <dl className="mt-16 grid gap-x-12 gap-y-8 border-t border-rule pt-10 sm:grid-cols-2 lg:grid-cols-4">
+        <Fact label="Model">
+          {s.trees.kept} of {s.trees.full} trees
+          <Note>
+            {(s.bytes.raw / 1024).toFixed(0)} KB, {(s.bytes.gzip / 1024).toFixed(0)} KB compressed
+          </Note>
+        </Fact>
+        <Fact label="Held-out PR-AUC">
+          {s.test.kept.prAuc.toFixed(3)}
+          <Note>
+            full model {s.test.full.prAuc.toFixed(3)} · fresh seed {s.fresh.prAuc.toFixed(3)}
+          </Note>
+        </Fact>
+        <Fact label="Gate misses">
+          {pct(s.gate.fresh.missed, 2)} of fraud money
+          <Note>
+            test {pct(s.gate.test.missed, 2)}, bound 0.10%; set on validation to {pct(s.gate.missedExposureLimit, 2)}. Clears {pct(s.gate.fresh.skipRate, 0)}. Payments of {moneyFormatInr(s.gate.amountCap)} or more always go to the full model
+          </Note>
+        </Fact>
+        <Fact label="Speed here">
+          {timing ? `${timing.score.median.toFixed(1)} µs` : "…"} a score
+          <Note>{timing ? `${timing.shap.median.toFixed(0)} µs with TreeSHAP; slowest batch ${timing.shap.worst.toFixed(0)} µs` : "measuring"}</Note>
+        </Fact>
+      </dl>
+      <p className="mt-8 max-w-2xl text-[13px] text-smoke">
+        Simulated card traffic in rupees, made by this repository's generator. Not real payments. Scores are from trees trained on the same generator; the held-out figures use days the model never saw.
+      </p>
+    </MoneyCtx.Provider>
+  );
+}
+
+const moneyFormatInr = (v: number) => moneyFormat("INR")(v);
+
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div>
+      <dt className="eyebrow">{label}</dt>
+      <dd className="mt-3 text-[1.25rem] leading-snug">{children}</dd>
+    </div>
+  );
+}
+const Note = ({ children }: { children: React.ReactNode }) => <span className="mt-2 block text-[14px] text-ash">{children}</span>;
+
+function Detail({ model, e, why, retry, onRetry }: { model: BrowserModel; e: StreamEvent; why: Explanation; retry: boolean; onRetry: () => void }) {
+  const m = useMoney();
+  const [tone, text] = ZONE[e.res.zone];
+  const rows = byEffect(why, 8);
+  const max = Math.max(0.01, ...rows.map((r) => Math.abs(r.phi)));
+  return (
+    <div>
+      <p className="eyebrow">Payment</p>
+      <p className="mt-3 font-serif text-[2rem] leading-tight">
+        <span className={tone}>{text}</span> at {pct(e.res.p, e.res.p < 0.1 ? 1 : 0)}
+      </p>
+      <p className="figure mt-2 text-[14px] text-ash">
+        {m.fmt(e.tx.amount * m.k, 2)} · {e.tx.category.replace("_", " ")} · {e.tx.channel} · {e.res.stage === "gate" ? `first ${model.gate.trees} trees were enough` : "full model"}
+      </p>
+      {e.res.zone !== "approve" && why.reasons.length > 0 && (
+        <ul className="mt-6 space-y-1.5 text-[15px]">
+          {why.reasons.map((r) => (
+            <li key={r}>{r}</li>
+          ))}
+        </ul>
+      )}
+      <ul className="mt-8 max-w-xl space-y-2">
+        {rows.map((r) => (
+          <li key={r.feature} className="grid grid-cols-[minmax(0,11.5rem)_1fr_3.5rem] items-center gap-3 text-[14px]">
+            <span className="truncate text-ash" title={r.label}>
+              {r.label}
+            </span>
+            <span className="relative h-[3px] bg-rule-soft" aria-hidden>
+              <span className="absolute inset-y-0 left-1/2 w-px bg-rule" />
+              <span className="absolute -top-[2px] h-[7px]" style={{ left: r.phi > 0 ? "50%" : `${50 - (Math.abs(r.phi) / max) * 50}%`, width: `${(Math.abs(r.phi) / max) * 50}%`, background: r.phi > 0 ? "var(--lost)" : "var(--stopped)" }} />
+            </span>
+            <span className="figure text-right text-[13px]" style={{ color: r.phi > 0 ? "var(--lost)" : "var(--stopped)" }}>
+              {r.phi > 0 ? "+" : "−"}
+              {Math.abs(r.phi).toFixed(2)}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <p className="figure mt-4 text-[13px] text-smoke">
+        TreeSHAP, log-odds: {why.base.toFixed(2)} typical, {why.margin.toFixed(2)} here. The effects add up exactly.
+      </p>
+      <div className="mt-8 flex flex-wrap items-baseline gap-x-6 gap-y-2 text-[15px]">
+        <button className="link" onClick={onRetry}>
+          Send it again
+        </button>
+        {retry && <span className="text-ash">Same answer returned. Card history unchanged.</span>}
+      </div>
+    </div>
+  );
+}

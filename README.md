@@ -22,6 +22,7 @@ Your file never leaves the browser, and the page shows the proof: a count of net
 | Does a 20% score mean one in five? | **Calibration.** Score bands, finer at the top, with predicted against seen fraud and the expected calibration error |
 | Is the challenger better? | **Models.** Every score column at its own cheapest lines with the same costs, team and rules, ranked by total cost; one click switches |
 | Has anything moved? | **Drift.** Earlier half against later: population stability index of the score, fraud rate, amounts and what the policy did |
+| Can it score one payment at a time and say why? | **Live.** Simulated rupee traffic scored in the browser by a 36-tree model (50 KB). A 12-tree gatekeeper clears about 93% of payments, exact TreeSHAP explains the rest, and a retried payment returns its first answer without touching card history. Held-out PR-AUC, gatekeeper misses and measured speed sit beside it |
 | How do I sign this off? | **Decision record.** A text file of the data, model, lines, rules, team, costs and outcome, with a link that reopens the settings |
 | What does it cost in my currency? | **Currency.** 30 currencies at European Central Bank reference rates, with the date shown |
 
@@ -91,6 +92,7 @@ npm install
 npm run dev -w apps/web
 npm run lint && npm run typecheck && npm test
 npm run test:e2e
+npx tsx scripts/export-browser-model.ts   # rebuilds apps/web/public/models/gbdt_v1.json
 ```
 
 Engine tests include a brute-force check that the threshold optimiser finds the true cheapest policy, and a timing test for a 10,000-analyst team on 50,000 reviews.
