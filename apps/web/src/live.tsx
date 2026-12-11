@@ -4,6 +4,7 @@ import { moneyFormat, rateBetween, type Rates } from "./engine/money";
 import type { Ring } from "@fraudlens/core";
 import { buildStream, clock, type Stream, type StreamEvent } from "./engine/stream";
 import { AttackReport, ChaosBar, Evasions, Incidents } from "./chaos";
+import { DriftGauges } from "./rigor";
 import { Inline, MoneyCtx, pct, useMoney, type Money } from "./ui";
 
 const KEEP = 1500;
@@ -194,6 +195,7 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
       <div className="max-w-3xl">
         <AttackReport events={events} />
         <Incidents events={events} model={model} />
+        <DriftGauges events={events} model={model} historyDays={8} />
       </div>
 
       <dl className="mt-16 grid gap-x-12 gap-y-8 border-t border-rule pt-10 sm:grid-cols-2 lg:grid-cols-4">

@@ -1,0 +1,106 @@
+{
+ "synthetic": true,
+ "source": "Simulated INR card traffic from the repository's own generator, not real payments.",
+ "assumption": {
+  "reportDelayMeanDays": 6,
+  "note": "Fraud is reported after an exponentially distributed delay; the generator has no report dates of its own."
+ },
+ "setup": {
+  "seed": 42,
+  "days": 90,
+  "warmDays": 7,
+  "trainDay": 56,
+  "testDays": [
+   70,
+   90
+  ],
+  "negativeSampleRate": 0.3,
+  "bootstraps": 100
+ },
+ "results": [
+  {
+   "id": "random",
+   "label": "Random split, final labels",
+   "trainRows": 138998,
+   "trueFraud": 6690,
+   "knownFraud": 6690,
+   "testRows": 95485,
+   "testFraud": 1420,
+   "rocAuc": 0.9659429088216643,
+   "prAuc": 0.8490758948073328,
+   "prAucLow": 0.8321345023430028,
+   "prAucHigh": 0.8637774328008315,
+   "recallAt1PctFpr": 0.8352112676056338
+  },
+  {
+   "id": "oot-oracle",
+   "label": "Out of time, every label final",
+   "trainRows": 100456,
+   "trueFraud": 4776,
+   "knownFraud": 4776,
+   "testRows": 154052,
+   "testFraud": 2558,
+   "rocAuc": 0.9717316672669428,
+   "prAuc": 0.8726733375859208,
+   "prAucLow": 0.8619173842179045,
+   "prAucHigh": 0.8833357711469328,
+   "recallAt1PctFpr": 0.8534010946051602
+  },
+  {
+   "id": "oot-q0",
+   "label": "Out of time, labels as known, no quarantine",
+   "trainRows": 100316,
+   "trueFraud": 4776,
+   "knownFraud": 4576,
+   "testRows": 154052,
+   "testFraud": 2558,
+   "rocAuc": 0.9688143773705836,
+   "prAuc": 0.869462022355305,
+   "prAucLow": 0.8587801084609575,
+   "prAucHigh": 0.8804954799419478,
+   "recallAt1PctFpr": 0.8541829554339327
+  },
+  {
+   "id": "oot-q7",
+   "label": "Out of time, labels as known, 7-day quarantine",
+   "trainRows": 83684,
+   "trueFraud": 3897,
+   "knownFraud": 3844,
+   "testRows": 154052,
+   "testFraud": 2558,
+   "rocAuc": 0.9733930918523231,
+   "prAuc": 0.8708121493388101,
+   "prAucLow": 0.8601642840918087,
+   "prAucHigh": 0.8816180186658195,
+   "recallAt1PctFpr": 0.8541829554339327
+  },
+  {
+   "id": "oot-q14",
+   "label": "Out of time, labels as known, 14-day quarantine",
+   "trainRows": 66912,
+   "trueFraud": 3117,
+   "knownFraud": 3099,
+   "testRows": 154052,
+   "testFraud": 2558,
+   "rocAuc": 0.9718867347314054,
+   "prAuc": 0.8707759857988145,
+   "prAucLow": 0.8601651862700592,
+   "prAucHigh": 0.8820702681503326,
+   "recallAt1PctFpr": 0.8518373729476153
+  },
+  {
+   "id": "oot-q21",
+   "label": "Out of time, labels as known, 21-day quarantine",
+   "trainRows": 50322,
+   "trueFraud": 2385,
+   "knownFraud": 2376,
+   "testRows": 154052,
+   "testFraud": 2558,
+   "rocAuc": 0.9715397283143291,
+   "prAuc": 0.8688163851746956,
+   "prAucLow": 0.8586118344198697,
+   "prAucHigh": 0.880392504704346,
+   "recallAt1PctFpr": 0.8471462079749804
+  }
+ ]
+}

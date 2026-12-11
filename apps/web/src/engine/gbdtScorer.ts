@@ -18,6 +18,8 @@ export type BrowserModel = {
   calibrator: Calibrator;
   thresholds: { review: number; block: number };
   gate: { trees: number; margin: number; amountCap: number };
+  /** Training distribution of each feature, for drift gauges. */
+  reference: Record<string, { edges: number[]; fractions: number[] }>;
   stats: ModelStats;
 };
 

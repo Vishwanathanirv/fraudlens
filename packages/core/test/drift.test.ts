@@ -26,4 +26,17 @@ describe("drift report", () => {
   it("waits for enough data", () => {
     expect(driftReport(reference, features, [[0, 1, 1]])[0].level).toBe("insufficient data");
   });
+
+  it("treats first-time merchants and categories as history effects while the live history is short", () => {
+    const f = ["is_new_merchant", "is_new_category"] as const;
+    const t = Array.from({ length: 2000 }, (_, i) => [i % 20 === 0 ? 1 : 0, i % 10 === 0 ? 1 : 0]);
+    const ref = Object.fromEntries(f.map((name, j) => [name, buildReference(t.map((r) => r[j]))]));
+    // Short history: half of all payments are at a merchant the card has not used before.
+    const live = Array.from({ length: 400 }, (_, i) => [i % 2, i % 2]);
+    const short = Object.fromEntries(driftReport(ref, f, live, 8).map((r) => [r.feature, r]));
+    expect(short.is_new_merchant).toMatchObject({ level: "expected", why: expect.stringMatching(/8 days/) });
+    expect(short.is_new_category.level).toBe("expected");
+    const full = Object.fromEntries(driftReport(ref, f, live, 90).map((r) => [r.feature, r]));
+    expect(full.is_new_merchant.level).toBe("significant");
+  });
 });

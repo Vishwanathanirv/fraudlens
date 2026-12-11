@@ -41,7 +41,7 @@ export type DriftRow = { feature: string; psi: number | null; level: string; why
 
 /** Features whose shift in a short live window is expected rather than a sign the model is going stale. */
 const CLOCK = new Set(["is_night", "hour_deviation"]);
-const HISTORY = new Set(["card_age_days_log", "card_history_size_log", "mins_since_last_log"]);
+const HISTORY = new Set(["card_age_days_log", "card_history_size_log", "mins_since_last_log", "is_new_merchant", "is_new_category"]);
 
 /**
  * PSI for every feature over the live window. Time-of-day features always move in a window of a

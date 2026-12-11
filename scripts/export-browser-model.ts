@@ -176,6 +176,8 @@ const artifact = {
   calibrator: { a: rnd(calibrator.a, 5), b: rnd(calibrator.b, 5) },
   thresholds: { review: rnd(thresholds.review, 5), block: rnd(thresholds.block, 5) },
   gate: { trees: GATE_TREES, margin: gateCutoff, amountCap: GATE_AMOUNT_CAP },
+  // Training distribution of every feature, for live drift gauges (population stability index).
+  reference: Object.fromEntries(Object.entries(bundle.reference).map(([f, r]) => [f, { edges: r.edges.map((v) => rnd(v, 5)), fractions: r.fractions.map((v) => rnd(v, 5)) }])),
   stats: {
     trees: { full: full.trees.length, kept: keep },
     quantisation: { maxMarginDelta: maxDelta, scoresMoved: flipped },
