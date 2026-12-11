@@ -3,9 +3,10 @@ import { byEffect, explain, loadModel, score, timeBatches, type BrowserModel, ty
 import { moneyFormat, rateBetween, type Rates } from "./engine/money";
 import type { Ring } from "@fraudlens/core";
 import { buildStream, clock, type Stream, type StreamEvent } from "./engine/stream";
+import { AttackReport, ChaosBar, Evasions, Incidents } from "./chaos";
 import { Inline, MoneyCtx, pct, useMoney, type Money } from "./ui";
 
-const KEEP = 400;
+const KEEP = 1500;
 const ZONE: Record<StreamEvent["res"]["zone"], [string, string]> = {
   approve: ["text-ash", "Approve"],
   review: ["text-declined", "Review"],
@@ -28,6 +29,7 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
   const [timing, setTiming] = useState<Timing | null>(null);
   const [retry, setRetry] = useState<string | null>(null);
   const [rings, setRings] = useState<Ring[]>([]);
+  const [injected, setInjected] = useState<string | null>(null);
   const [, bump] = useState(0);
 
   useEffect(() => {
@@ -111,6 +113,14 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
               ))}
             </span>
           </div>
+          <ChaosBar
+            last={injected}
+            onInject={(k) => {
+              const r = stream.inject(k);
+              setInjected(`${r.count} payments added`);
+              setRunning(true);
+            }}
+          />
           <table className="mt-6 w-full text-[15px]">
             <thead>
               <tr className="eyebrow text-left">
@@ -165,6 +175,7 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
             <Detail
               key={current.tx.id}
               model={model}
+              stream={stream}
               e={current}
               why={current.why ?? stream.explainEvent(current)}
               retry={retry === current.tx.id}
@@ -178,6 +189,11 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
             <p className="text-smoke">Start the stream, then pick a payment.</p>
           )}
         </div>
+      </div>
+
+      <div className="max-w-3xl">
+        <AttackReport events={events} />
+        <Incidents events={events} model={model} />
       </div>
 
       <dl className="mt-16 grid gap-x-12 gap-y-8 border-t border-rule pt-10 sm:grid-cols-2 lg:grid-cols-4">
@@ -223,7 +239,7 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 }
 const Note = ({ children }: { children: React.ReactNode }) => <span className="mt-2 block text-[14px] text-ash">{children}</span>;
 
-function Detail({ model, e, why, retry, onRetry }: { model: BrowserModel; e: StreamEvent; why: Explanation; retry: boolean; onRetry: () => void }) {
+function Detail({ model, stream, e, why, retry, onRetry }: { model: BrowserModel; stream: Stream; e: StreamEvent; why: Explanation; retry: boolean; onRetry: () => void }) {
   const m = useMoney();
   const [tone, text] = ZONE[e.res.zone];
   const rows = byEffect(why, 8);
@@ -237,9 +253,9 @@ function Detail({ model, e, why, retry, onRetry }: { model: BrowserModel; e: Str
       <p className="figure mt-2 text-[14px] text-ash">
         {m.fmt(e.tx.amount * m.k, 2)} · {e.tx.category.replace("_", " ")} · {e.tx.channel} · {e.res.stage === "gate" ? `first ${model.gate.trees} trees were enough` : "full model"}
       </p>
-      {e.res.zone !== "approve" && why.reasons.length > 0 && (
+      {e.res.zone !== "approve" && (why.reasons.length > 0 || e.rule) && (
         <ul className="mt-6 space-y-1.5 text-[15px]">
-          {why.reasons.map((r) => (
+          {(e.rule ? [e.rule, ...why.reasons] : why.reasons).map((r) => (
             <li key={r}>{r}</li>
           ))}
         </ul>
@@ -265,6 +281,7 @@ function Detail({ model, e, why, retry, onRetry }: { model: BrowserModel; e: Str
         TreeSHAP, log-odds: {why.base.toFixed(2)} typical, {why.margin.toFixed(2)} here. The effects add up exactly.
       </p>
       <Around e={e} />
+      {e.res.zone !== "approve" && <Evasions model={model} stream={stream} e={e} />}
       <div className="mt-8 flex flex-wrap items-baseline gap-x-6 gap-y-2 text-[15px]">
         <button className="link" onClick={onRetry}>
           Send it again

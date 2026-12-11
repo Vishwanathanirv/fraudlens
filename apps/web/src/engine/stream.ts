@@ -3,9 +3,10 @@
  * generator (simulated INR cards, labelled as such on screen). The week before the stream warms
  * each card's history, so the first live payment already has velocity and baselines.
  */
-import { FeatureStore, PaymentSimulator, RingDetector, toVector, type FeatureName, type LabeledTransaction, type Ring } from "@fraudlens/core";
+import { FeatureStore, PaymentSimulator, RingDetector, Rng, toVector, type FeatureName, type LabeledTransaction, type Ring } from "@fraudlens/core";
 import { explain, score, type BrowserModel, type Explanation, type Scored } from "./gbdtScorer";
-import { SlidingWindowStore, type Signals } from "./slidingWindowStore";
+import { REPORTING_CAP, SlidingWindowStore, type Signals } from "./slidingWindowStore";
+import { makeAttack, type AttackKind } from "./chaosAttackInjector";
 
 export type StreamEvent = {
   seq: number;
@@ -15,6 +16,8 @@ export type StreamEvent = {
   /** Window state just before this payment was recorded. */
   signals: Signals;
   res: Scored;
+  /** A rule that moved the decision up from the model's, in words. */
+  rule?: string;
   /** Present when the payment was flagged: explained at scoring time. */
   why?: Explanation;
 };
@@ -26,6 +29,10 @@ export type Stream = {
   resend(id: string): { event: StreamEvent; duplicate: true } | null;
   /** Explains any scored payment on demand. */
   explainEvent(e: StreamEvent): Explanation;
+  /** Puts an attack into the stream from just after the current moment; returns what was added. */
+  inject(kind: AttackKind): { serial: number; kind: AttackKind; count: number };
+  /** Scores a hypothetical payment against the current state, recording nothing. */
+  probe(tx: LabeledTransaction): Scored;
   /** Card and device rings active in the last six hours, riskiest first. */
   rings(): Ring[];
   readonly remaining: () => number;
@@ -42,9 +49,11 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
   const all = sim.generate(warmDays + liveDays, start).sort((a, b) => a.ts - b.ts);
   const cut = start + warmDays * DAY;
   const store = new FeatureStore();
+  const world = { customers: sim.customers, merchants: sim.merchants, rng: new Rng(seed + 99) };
+  let serial = 0;
   const windows = new SlidingWindowStore();
   const detector = new RingDetector();
-  const asEvent = (t: LabeledTransaction) => ({ id: t.id, ts: t.ts, cardId: t.cardId, deviceId: t.deviceId, amount: t.amount, lat: t.lat, lon: t.lon });
+  const asEvent = (t: LabeledTransaction) => ({ id: t.id, ts: t.ts, cardId: t.cardId, deviceId: t.deviceId, amount: t.amount, lat: t.lat, lon: t.lon, merchantId: t.merchantId });
   const live: LabeledTransaction[] = [];
   for (const t of all) {
     if (t.ts < cut) {
@@ -72,8 +81,15 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
       const signals = windows.signals(asEvent(tx));
       const features = store.compute(tx);
       const x = toVector(features);
-      const res = score(model, x, tx.amount);
+      let res = score(model, x, tx.amount);
       const event: StreamEvent = { seq: at, tx, x, features, signals, res };
+      // Structuring watch: three or more payments just under the reporting cap from one device or merchant in a day.
+      if (signals.nearCap24h >= 3 && res.zone === "approve") {
+        res = score(model, x, tx.amount, false);
+        res = { ...res, zone: res.zone === "approve" ? "review" : res.zone };
+        event.res = res;
+        event.rule = `${signals.nearCap24h} payments just under ${REPORTING_CAP.toLocaleString("en-IN")} from one device or merchant in a day`;
+      }
       if (res.zone !== "approve") event.why = explain(model, x, tx);
       store.update(tx);
       windows.record(asEvent(tx));
@@ -89,6 +105,14 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
       return { event, duplicate: true };
     },
     explainEvent,
+    inject(kind) {
+      const now = (live[Math.max(0, at - 1)] ?? live[0]).ts + 5_000;
+      const batch = makeAttack(kind, world, now, ++serial);
+      const rest = live.splice(at);
+      live.push(...[...rest, ...batch].sort((x, y) => x.ts - y.ts));
+      return { serial, kind, count: batch.length };
+    },
+    probe: (tx) => score(model, toVector(store.compute(tx)), tx.amount),
     rings: () => detector.rings(live[Math.max(0, at - 1)]?.ts ?? cut),
     remaining: () => live.length - at,
     duplicates: () => dupes,

@@ -1,0 +1,150 @@
+import { useMemo, useState } from "react";
+import { ATTACKS, attackOf, type AttackKind } from "./engine/chaosAttackInjector";
+import { fuzz, type FuzzResult } from "./engine/chaosFuzzer";
+import type { BrowserModel } from "./engine/gbdtScorer";
+import { incidents } from "./engine/shapClusterer";
+import type { Stream, StreamEvent } from "./engine/stream";
+import { pct, useMoney } from "./ui";
+
+const NAME = Object.fromEntries(ATTACKS) as Record<AttackKind, string>;
+
+/** One-click synthetic attacks, placed into the stream from the current moment. */
+export function ChaosBar({ onInject, last }: { onInject: (k: AttackKind) => void; last: string | null }) {
+  return (
+    <div className="mt-6 flex flex-wrap items-baseline gap-x-5 gap-y-2 text-[15px]">
+      <span className="eyebrow">Inject</span>
+      {ATTACKS.map(([k, label]) => (
+        <button key={k} className="link" onClick={() => onInject(k)}>
+          {label}
+        </button>
+      ))}
+      {last && <span className="figure text-[13px] text-smoke">{last}</span>}
+    </div>
+  );
+}
+
+type Tally = { serial: number; kind: AttackKind; n: number; flagged: number; blocked: number; first: number; through: number; stopped: number; byRule: number };
+
+export function tally(events: StreamEvent[]): Tally[] {
+  const by = new Map<number, StreamEvent[]>();
+  for (const e of events) {
+    const a = attackOf(e.tx.id);
+    if (a) (by.get(a.serial) ?? by.set(a.serial, []).get(a.serial)!).push(e);
+  }
+  return [...by.entries()]
+    .map(([serial, list]) => {
+      const mine = [...list].sort((a, b) => a.seq - b.seq);
+      const first = mine.findIndex((e) => e.res.zone !== "approve");
+      return {
+        serial,
+        kind: attackOf(mine[0].tx.id)!.kind,
+        n: mine.length,
+        flagged: mine.filter((e) => e.res.zone !== "approve").length,
+        blocked: mine.filter((e) => e.res.zone === "block").length,
+        first,
+        through: mine.filter((e) => e.tx.isFraud && e.res.zone === "approve").reduce((a, e) => a + e.tx.amount, 0),
+        stopped: mine.filter((e) => e.tx.isFraud && e.res.zone !== "approve").reduce((a, e) => a + e.tx.amount, 0),
+        byRule: mine.filter((e) => e.rule).length,
+      };
+    })
+    .sort((a, b) => b.serial - a.serial);
+}
+
+/** What each injected attack did: caught, blocked, and the money that got through. */
+export function AttackReport({ events }: { events: StreamEvent[] }) {
+  const m = useMoney();
+  const rows = useMemo(() => tally(events).slice(0, 6), [events]);
+  if (!rows.length) return null;
+  return (
+    <div className="mt-10 overflow-x-auto">
+      <table className="w-full min-w-[30rem] text-[15px]">
+        <thead>
+          <tr className="eyebrow text-left">
+            <th className="pb-3 font-normal">Attack</th>
+            <th className="pb-3 text-right font-normal">Payments</th>
+            <th className="pb-3 text-right font-normal">Flagged</th>
+            <th className="pb-3 text-right font-normal">Blocked</th>
+            <th className="pb-3 text-right font-normal">Got through</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => {
+            const sale = r.kind === "flash_sale";
+            return (
+              <tr key={r.serial} className="border-t border-rule-soft">
+                <td className="py-2.5">
+                  {NAME[r.kind]}
+                  {r.byRule > 0 && <span className="ml-2 text-[13px] text-smoke">{r.byRule} by rule</span>}
+                </td>
+                <td className="figure py-2.5 text-right">{r.n}</td>
+                <td className={`figure py-2.5 text-right ${sale && r.flagged ? "text-declined" : ""}`}>
+                  {r.flagged} <span className="text-smoke">{pct(r.flagged / r.n, 0)}</span>
+                </td>
+                <td className="figure py-2.5 text-right">{r.blocked}</td>
+                <td className={`figure py-2.5 text-right ${!sale && r.through > 0 ? "text-lost" : "text-ash"}`}>{sale ? "genuine buyers" : m.fmt(r.through * m.k)}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {rows.some((r) => r.kind === "flash_sale") && <p className="mt-3 max-w-xl text-[13px] text-smoke">A flash sale is genuine: every payment flagged there is a customer wrongly held.</p>}
+    </div>
+  );
+}
+
+/** Flagged payments grouped by what the model blamed, so one campaign reads as one incident. */
+export function Incidents({ events, model }: { events: StreamEvent[]; model: BrowserModel }) {
+  const m = useMoney();
+  const list = useMemo(() => incidents(events, model).slice(0, 3), [events, model]);
+  if (!list.length) return null;
+  return (
+    <div className="mt-10">
+      <p className="eyebrow">Incidents, by what the model blamed</p>
+      <ul className="mt-3 space-y-3 text-[14px]">
+        {list.map((i) => (
+          <li key={`${i.first}-${i.size}`}>
+            <span className="figure text-ash">
+              {i.size} payments · {m.fmt(i.money * m.k)} · {i.blocked} blocked · {i.devices} {i.devices === 1 ? "device" : "devices"}
+            </span>
+            <br />
+            <span className="text-ash">
+              {i.drivers.map((d) => d.label.toLowerCase()).join(" and ")}, mostly {i.category.replace("_", " ")}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Asks how little the attacker must change for this payment to pass. */
+export function Evasions({ model, stream, e }: { model: BrowserModel; stream: Stream; e: StreamEvent }) {
+  const m = useMoney();
+  const [res, setRes] = useState<FuzzResult | null>(null);
+  return (
+    <div className="mt-8 text-[15px]">
+      <button className="link" onClick={() => setRes(fuzz(model, (tx) => stream.probe(tx), e.tx))}>
+        Probe for evasions
+      </button>
+      {res && (
+        <div className="mt-3 max-w-xl text-[14px]">
+          <p className="figure text-ash">
+            {res.tried} variants tried, {res.evasions.length} pass
+          </p>
+          {res.evasions.length === 0 ? (
+            <p className="mt-1 text-stopped">Every variant stayed flagged.</p>
+          ) : (
+            <ul className="mt-2 space-y-1">
+              {res.evasions.slice(0, 4).map((v) => (
+                <li key={`${v.amount}-${v.delayMin}-${v.device}`} className="figure text-lost">
+                  {m.fmt(v.amount * m.k, 2)}, {v.delayMin ? `after ${v.delayMin} min` : "at once"}, {v.device === "new" ? "from a new device" : "same device"} · {pct(v.p, 1)}
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="mt-2 text-[13px] text-smoke">Hypothetical payments scored against today's card history. Nothing is recorded.</p>
+        </div>
+      )}
+    </div>
+  );
+}

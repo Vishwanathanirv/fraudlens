@@ -13,7 +13,12 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 
-export type Event = { id: string; ts: number; cardId: string; deviceId: string; amount: number; lat: number; lon: number };
+/** The amount a payment must stay under to avoid a report, in rupees, and the band just below it that structuring uses. */
+export const REPORTING_CAP = 50_000;
+export const NEAR_CAP_BAND = 0.06;
+export const inBand = (amount: number) => amount < REPORTING_CAP && amount >= REPORTING_CAP * (1 - NEAR_CAP_BAND);
+
+export type Event = { id: string; ts: number; cardId: string; deviceId: string; amount: number; lat: number; lon: number; merchantId?: string };
 
 export type Signals = {
   n15m: number;
@@ -34,6 +39,8 @@ export type Signals = {
   deviceOtherCards24h: number;
   /** Distinct devices this card used in the last 7 days, counting the current one. */
   cardDevices7d: number;
+  /** Payments in the band just under the reporting cap, counting this one: the most from one device or one merchant in 24 hours. */
+  nearCap24h: number;
   /** Platform arrivals over the last 5 minutes against its own 24-hour pace; 1 is normal. */
   surge: number;
   /** Card payments in the last hour against its own hourly pace. */
@@ -71,6 +78,7 @@ export class SlidingWindowStore {
   private devices = new Map<string, Map<string, number>>();
   private platform: Ring = { ts: [], head: 0 };
   private seen = new Set<string>();
+  private near = new Map<string, number[]>();
   /** Latest timestamp recorded, so signals for an out-of-order payment still read forwards. */
   private clock = 0;
 
@@ -99,6 +107,7 @@ export class SlidingWindowStore {
     let d = this.devices.get(e.deviceId);
     if (!d) this.devices.set(e.deviceId, (d = new Map()));
     d.set(e.cardId, e.ts);
+    if (inBand(e.amount)) for (const key of this.nearKeys(e)) (this.near.get(key) ?? this.near.set(key, []).get(key)!).push(e.ts);
     this.platform.ts.push(e.ts);
     prune(this.platform, e.ts - DAY);
     return true;
@@ -163,10 +172,25 @@ export class SlidingWindowStore {
       speedKmh,
       deviceOtherCards24h: others,
       cardDevices7d: devices7d.size,
+      nearCap24h: this.nearCount(e),
       surge,
       velocityRatio,
       velocityRatioNormalised: velocityRatio / Math.max(1, surge),
     };
+  }
+
+  private nearKeys(e: Event) {
+    return e.merchantId ? [`d:${e.deviceId}`, `m:${e.merchantId}`] : [`d:${e.deviceId}`];
+  }
+
+  private nearCount(e: Event): number {
+    if (!inBand(e.amount)) return 0;
+    let most = 0;
+    for (const key of this.nearKeys(e)) {
+      const n = (this.near.get(key) ?? []).filter((t) => e.ts - t <= DAY && e.ts - t >= 0).length;
+      most = Math.max(most, n);
+    }
+    return most + 1;
   }
 
   /** Platform arrivals in the last 5 minutes, per minute, over the last 24 hours' per-minute pace. */
