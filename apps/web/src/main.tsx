@@ -23,6 +23,7 @@ import { canShow, currencyList, loadRates, moneyFormat, niceStep, rateBetween, t
 import { cheapest, DEFAULT_COSTS, DEFAULT_STAFFING, evaluate, type Costs, type Outcome, type Staffing, type Thresholds } from "./engine/policy";
 import { dimensions, netSaved, segment, type Dimension } from "./engine/segments";
 import { gains, marginal, regret, type Step } from "./engine/regret";
+import { changes, delta, figures, pin, valid, type Settings as PolicySettings, type Snapshot } from "./engine/snapshot";
 import { Import } from "./import";
 import { LiveModule } from "./live";
 import { RouterModule, type Source } from "./router";
@@ -444,6 +445,71 @@ function Lift({ d, model }: { d: Dataset; model: string }) {
   );
 }
 
+/** A pinned policy A against the live one, B: what moved, and what it did to the money. */
+function Compare({ o, snap, live, pinNow, restore, swap, clear }: { o: Outcome; snap: Snapshot | null; live: PolicySettings; pinNow: () => void; restore: (s: PolicySettings) => void; swap: () => void; clear: () => void }) {
+  const m = useMoney();
+  const rows = useMemo(() => (snap ? delta(snap.figures, figures(o)) : []), [snap, o]);
+  const moved = useMemo(() => (snap ? changes(snap.settings, live) : []), [snap, live]);
+  const same = snap !== null && rows.every((r) => r.delta === 0) && moved.length === 0;
+  const fmt = (v: number, money: boolean) => (money ? m.fmt(Math.abs(v) * m.k) : Math.abs(v).toLocaleString("en"));
+  const sign = (v: number) => (v > 0 ? "+" : v < 0 ? "−" : "");
+  const tone = (good: boolean | null, v: number) => (v === 0 || good === null ? "text-ash" : (v > 0) === good ? "text-stopped" : "text-declined");
+  return (
+    <div className="mt-24 border-t border-rule pt-16" id="compare">
+      <p className="eyebrow">Compare</p>
+      <h3 className="mt-4 max-w-[26ch] font-serif text-[clamp(1.5rem,2.8vw,2.1rem)] leading-[1.08]">{snap ? "Policy A against what is on screen now." : "Pin this policy, then change it."}</h3>
+      <div className="mt-8 flex flex-wrap gap-x-8 gap-y-3 text-[15px]">
+        <button className="link" onClick={pinNow}>
+          {snap ? "Pin the current policy as A instead" : "Pin the current policy as A"}
+        </button>
+        {snap && (
+          <>
+            <button className="link" onClick={swap}>
+              Swap A and current
+            </button>
+            <button className="link" onClick={() => restore(snap.settings)} disabled={same}>
+              Restore A
+            </button>
+            <button className="link" onClick={clear}>
+              Unpin
+            </button>
+          </>
+        )}
+      </div>
+      {snap ? (
+        <div className="mt-10 max-w-3xl">
+          <p className="text-[14px] text-ash">{moved.length ? `Changed since A: ${moved.join("; ")}.` : "Nothing has changed since A was pinned."}</p>
+          <div className="mt-6 overflow-x-auto">
+            <table className="w-full min-w-[30rem] text-[15px]">
+              <thead>
+                <tr className="eyebrow text-left">
+                  <th className="pb-3 font-normal"> </th>
+                  <th className="pb-3 text-right font-normal">A, pinned</th>
+                  <th className="pb-3 text-right font-normal">B, now</th>
+                  <th className="pb-3 text-right font-normal">B minus A</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.key} className="border-t border-rule-soft">
+                    <td className="py-3 text-ash">{r.label}</td>
+                    <td className="figure py-3 text-right text-ash">{fmt(r.a, r.money)}</td>
+                    <td className="figure py-3 text-right">{fmt(r.b, r.money)}</td>
+                    <td className={`figure py-3 text-right ${tone(r.goodUp, r.delta)}`}>{r.delta === 0 ? "0" : `${sign(r.delta)}${fmt(r.delta, r.money)}`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="mt-6 text-[13px] text-smoke">A is a copy of the settings and the figures at the moment it was pinned, on this data. It is dropped if another file is opened or the data is cut differently, so these numbers never mix two sets of payments. Green is better for you, red worse; reviews sent have no side.</p>
+        </div>
+      ) : (
+        <p className="mt-8 max-w-2xl text-[14px] text-smoke">A copy of the lines, costs, team, rules and results is kept on this page only, until you unpin it or open other data.</p>
+      )}
+    </div>
+  );
+}
+
 /** What the policy gets right and wrong, in payments and money, and what a small move of the block line would change. */
 function Regret({ d, model, th, costs, staffing, o, force }: { d: Dataset; model: string; th: Thresholds; costs: Costs; staffing: Staffing; o: Outcome; force?: Uint8Array }) {
   const m = useMoney();
@@ -846,6 +912,11 @@ function App() {
   const live = d ? settledRules.filter((r) => r.on && compiles(d, r.x)).length : 0;
 
   const [copied, setCopied] = useState<"copied" | "saved" | null>(null);
+  // A pinned policy to compare against. It belongs to the data it was pinned on and is dropped when that changes.
+  const [snap, setSnap] = useState<Snapshot | null>(null);
+  useEffect(() => {
+    if (snap && !valid(snap, d)) setSnap(null);
+  }, [snap, d]);
   const copySummary = async () => {
     if (!d || !th || !o) return;
     const cur = currentOf(d, lines);
@@ -1056,6 +1127,34 @@ function App() {
           <Section id="thresholds" kicker="Thresholds" title="Where to draw the lines.">
             <ThresholdsModule d={d} model={model} th={th} setTh={setTh} costs={costs} setCosts={setCosts} staffing={staffing} o={o} force={force} />
             <Regret d={d} model={model} th={th} costs={costs} staffing={staffing} o={o} force={force} />
+            <Compare
+              o={o}
+              snap={valid(snap, d) ? snap : null}
+              live={{ model, th, costs, staffing: staffingRaw, rules: ruleState, route }}
+              pinNow={() => setSnap(pin(d, { model, th, costs, staffing: staffingRaw, rules: ruleState, route }, o))}
+              restore={(s: PolicySettings) => {
+                setModel(s.model);
+                setTh({ ...s.th });
+                setCosts({ ...s.costs });
+                setStaffing({ ...s.staffing });
+                setRules(s.rules ? structuredClone(s.rules) : null);
+                setRoute(s.route ? structuredClone(s.route) : null);
+              }}
+              swap={() => {
+                if (!snap) return;
+                const here: PolicySettings = { model, th, costs, staffing: staffingRaw, rules: ruleState, route };
+                const there = snap.settings;
+                // The current state becomes A, measured now on the same data; the old A becomes the live policy.
+                setSnap(pin(d, here, o));
+                setModel(there.model);
+                setTh({ ...there.th });
+                setCosts({ ...there.costs });
+                setStaffing({ ...there.staffing });
+                setRules(there.rules ? structuredClone(there.rules) : null);
+                setRoute(there.route ? structuredClone(there.route) : null);
+              }}
+              clear={() => setSnap(null)}
+            />
             <StepUp d={d} model={model} th={th} rates={rates} view={shown} />
           </Section>
 
