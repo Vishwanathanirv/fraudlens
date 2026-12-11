@@ -25,8 +25,9 @@ test("a flagged payment can be probed for evasions without recording anything", 
   await live.getByRole("tab", { name: "Flagged" }).click();
   await live.locator("tbody tr").first().click({ timeout: 30_000 });
   await live.getByRole("button", { name: "Probe for evasions" }).click();
-  await expect(live.getByText(/\d+ variants tried, \d+ pass/)).toBeVisible();
-  await expect(live.getByText("Nothing is recorded.")).toBeVisible();
+  // Probing 132 variants is synchronous; under a loaded machine the result can take a while to paint.
+  await expect(live.getByText(/\d+ variants tried, \d+ pass/)).toBeVisible({ timeout: 30_000 });
+  await expect(live.getByText("Nothing is recorded.")).toBeVisible({ timeout: 30_000 });
 });
 
 test("the live section does not scroll a phone sideways, attacks included", async ({ browser }) => {

@@ -49,6 +49,7 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
   const [table, setTable] = useState<{ t: Table; name: string } | null>(null);
   const [map, setMap] = useState<Mapping>({});
   const [currency, setCurrency] = useState("EUR");
+  const [dateOrder, setDateOrder] = useState<"auto" | "dmy" | "mdy">("auto");
   const [over, setOver] = useState(false);
 
   const open = async (f: File) => {
@@ -77,7 +78,7 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
   const analyse = () => {
     if (!table) return;
     try {
-      const { dataset, skipped, notes } = buildDataset(table.t, map, table.name, currency);
+      const { dataset, skipped, notes } = buildDataset(table.t, map, table.name, currency, { dateOrder });
       remember(table.t.header, map);
       onLoad(dataset, [skipped ? `${skipped.toLocaleString("en")} unreadable rows skipped.` : "", ...notes].filter(Boolean).join(" ") || null);
       setTable(null);
@@ -183,6 +184,16 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
             <tbody>
               {REQUIRED.map((f) => fieldRow(f, true))}
               {OPTIONAL.map((f) => fieldRow(f, false))}
+              <tr className="border-t border-rule-soft">
+                <td className="py-2.5 pr-6 text-ash">Dates like 11/2/2026</td>
+                <td className="py-2.5" colSpan={2}>
+                  <select className="inline-select text-bone" value={dateOrder} onChange={(e) => setDateOrder(e.target.value as "auto" | "dmy" | "mdy")} aria-label="Order of day and month in slash dates">
+                    <option value="auto">work it out</option>
+                    <option value="mdy">month first</option>
+                    <option value="dmy">day first</option>
+                  </select>
+                </td>
+              </tr>
               <tr className="border-t border-rule-soft">
                 <td className="py-2.5 pr-6 text-ash">Currency</td>
                 <td className="py-2.5" colSpan={2}>

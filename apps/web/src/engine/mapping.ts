@@ -98,12 +98,70 @@ const outcome = (v: string): 0 | 1 | null => {
   return null;
 };
 
-const timeOf = (v: string): number => {
+/** Whether 11/2/2026 means 2 November (month first) or 11 February (day first). */
+export type DateOrder = "dmy" | "mdy";
+
+/** 11/2/2026 9:14, 11-02-26, 3.4.2026 2:05 PM: two numbers and a year, then an optional time. A year first (2026-11-02) is not this form. */
+const SLASH = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4}|\d{2})(?:[ T,]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?\s*([AP]M)?)?$/i;
+const slashParts = (s: string) => {
+  const m = SLASH.exec(s.trim());
+  return m ? { a: +m[1], b: +m[2], y: m[3].length === 2 ? 2000 + +m[3] : +m[3], h: m[4] === undefined ? 0 : +m[4], mi: m[5] === undefined ? 0 : +m[5], se: m[6] === undefined ? 0 : +m[6], ap: m[7]?.toUpperCase() } : null;
+};
+
+/**
+ * Which order a column of slash dates uses, from the values themselves: a first number above 12 can only be a day,
+ * a second number above 12 can only be a day the other way. When nothing settles it, month first (what Excel writes
+ * in the US) is assumed and `ambiguous` says that a guess was made, with an example for the user to check.
+ */
+export function detectOrder(values: Iterable<string>): { order: DateOrder; certain: boolean; ambiguous: boolean; example?: string } {
+  let dayFirst = false;
+  let monthFirst = false;
+  let ambiguous = false;
+  let example: string | undefined;
+  for (const v of values) {
+    const p = slashParts(v);
+    if (!p) continue;
+    if (p.a > 12) dayFirst = true;
+    if (p.b > 12) monthFirst = true;
+    if (p.a <= 12 && p.b <= 12 && p.a !== p.b) {
+      ambiguous = true;
+      example ??= v.trim();
+    }
+  }
+  if (dayFirst !== monthFirst) return { order: dayFirst ? "dmy" : "mdy", certain: true, ambiguous: false };
+  return { order: "mdy", certain: false, ambiguous, example };
+}
+
+const MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const dayName = (a: number, b: number, y: number, order: DateOrder) => {
+  const [d, m] = order === "dmy" ? [a, b] : [b, a];
+  return `${d} ${MONTH[m - 1] ?? "?"} ${y}`;
+};
+
+/**
+ * Seconds since the epoch, or NaN. A time with no zone is taken as written (as UTC), so the same file
+ * reads the same on every machine and 09:14 is hour 9 wherever it is opened.
+ */
+const timeOf = (v: string, order: DateOrder = "mdy"): number => {
   const s = v.trim();
   if (!s) return NaN;
   const n = Number(s);
   if (!Number.isNaN(n)) return n > 1e11 ? n / 1000 : n;
-  return Date.parse(s.includes(" ") && !s.includes("T") ? s.replace(" ", "T") : s) / 1000;
+  const p = slashParts(s);
+  if (p) {
+    const [day, month] = order === "dmy" ? [p.a, p.b] : [p.b, p.a];
+    let h = p.h;
+    if (p.ap) {
+      if (h < 1 || h > 12) return NaN;
+      h = (h % 12) + (p.ap === "PM" ? 12 : 0);
+    }
+    if (month < 1 || month > 12 || day < 1 || h > 23 || p.mi > 59 || p.se > 59) return NaN;
+    const ms = Date.UTC(p.y, month - 1, day, h, p.mi, p.se);
+    // A day that does not exist in that month (31/2) rolls over in Date.UTC; refuse it instead.
+    return new Date(ms).getUTCDate() === day ? ms / 1000 : NaN;
+  }
+  const iso = s.includes(" ") && !s.includes("T") ? s.replace(" ", "T") : s;
+  return Date.parse(/^\d{4}-\d{2}-\d{2}T[\d:.]+$/.test(iso) ? iso + "Z" : iso) / 1000;
 };
 
 /** Reads 1,234.56 and 1.234,56 alike: the last separator is the decimal one when both appear. */
@@ -120,19 +178,26 @@ export function amountOf(v: string): number {
 export type BuildResult = { dataset: Dataset; skipped: number; firstBad?: number; notes: string[] };
 
 /** Turns a mapped table into a dataset, or throws an Error that says what to fix. */
-export function buildDataset(t: Table, m: Mapping, name: string, currency: string): BuildResult {
+export function buildDataset(t: Table, m: Mapping, name: string, currency: string, opts: { dateOrder?: "auto" | DateOrder } = {}): BuildResult {
   const missing = REQUIRED.filter((f) => m[f] === undefined);
   if (missing.length) throw new Error(`Choose a column for: ${missing.map((f) => FIELD_LABEL[f]).join(", ")}.`);
   const pans = cardNumberColumns(t);
   if (pans.length) throw new Error(`Column "${t.header[pans[0]]}" holds full card numbers. Remove it and open the file again; card numbers are never analysed.`);
 
+  const choose = (col: number | undefined) => {
+    if (col === undefined) return null;
+    if (opts.dateOrder === "dmy" || opts.dateOrder === "mdy") return { order: opts.dateOrder, certain: true, ambiguous: false, example: undefined };
+    return detectOrder(t.rows.map((r) => r[col] ?? ""));
+  };
+  const timeOrder = choose(m.time) ?? { order: "mdy" as DateOrder, certain: true, ambiguous: false, example: undefined };
+  const reportedOrder = choose(m.reported);
   type Row = { t: number; a: number; s: number; s2: number; f: 0 | 1; i: number };
   const rows: Row[] = [];
   let skipped = 0;
   let firstBad: number | undefined;
   for (let k = 0; k < t.rows.length; k++) {
     const r = t.rows[k];
-    const time = timeOf(r[m.time!] ?? "");
+    const time = timeOf(r[m.time!] ?? "", timeOrder.order);
     const a = amountOf(r[m.amount!] ?? "");
     const s = Number(r[m.score!]);
     const s2 = m.score2 === undefined ? 0 : Number(r[m.score2]);
@@ -149,6 +214,11 @@ export function buildDataset(t: Table, m: Mapping, name: string, currency: strin
   if (!rows.some((r) => r.f)) throw new Error("No row is marked as fraud. The fraud column needs the confirmed outcome.");
 
   const notes: string[] = [];
+  for (const [col, o] of [[m.time, timeOrder], [m.reported, reportedOrder]] as const)
+    if (col !== undefined && o && o.ambiguous && o.example) {
+      const p = slashParts(o.example)!;
+      notes.push(`Dates like ${o.example} could be ${dayName(p.a, p.b, p.y, "mdy")} or ${dayName(p.a, p.b, p.y, "dmy")}; they were read month first. If your file is day first, open it again and choose that.`);
+    }
   const first = checkScore(t.header[m.score!] || "score", rows.map((r) => r.s), rows.map((r) => r.f));
   notes.push(...first.notes);
   if (first.sign === -1) for (const r of rows) r.s = -r.s;
@@ -185,7 +255,7 @@ export function buildDataset(t: Table, m: Mapping, name: string, currency: strin
   };
   if (m.reported !== undefined) {
     // An empty or unreadable report date means nothing was reported; the payment still counts.
-    dataset.reported = rows.map((r) => timeOf(t.rows[r.i][m.reported!] ?? ""));
+    dataset.reported = rows.map((r) => timeOf(t.rows[r.i][m.reported!] ?? "", reportedOrder?.order));
     dataset.disputed = rows.map((r, k) => (r.f || Number.isFinite(dataset.reported![k]) ? 1 : 0));
   }
   return { dataset, skipped, firstBad, notes };

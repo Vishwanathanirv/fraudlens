@@ -1,6 +1,6 @@
 import type { Table } from "./csv";
 import type { Dataset } from "./dataset";
-import { timeOf } from "./mapping";
+import { detectOrder, timeOf } from "./mapping";
 
 /**
  * Disputes usually come from the processor as their own export, days or months after the
@@ -79,6 +79,7 @@ export function joinDisputes(d: Dataset, t: Table, m: DisputeMapping): JoinResul
   const reasons = new Map<string, number>();
   let unreadable = 0;
   const seen = new Set<number>();
+  const order = detectOrder(t.rows.map((r) => r[m.date!] ?? "")).order;
   for (const r of t.rows) {
     const id: string = (r[m.id] ?? "").trim();
     if (twice.has(id)) {
@@ -90,7 +91,7 @@ export function joinDisputes(d: Dataset, t: Table, m: DisputeMapping): JoinResul
       unmatched++;
       continue;
     }
-    const at = timeOf(r[m.date] ?? "");
+    const at = timeOf(r[m.date] ?? "", order);
     if (!Number.isFinite(at)) {
       unreadable++;
       continue;
