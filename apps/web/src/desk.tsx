@@ -3,6 +3,7 @@ import { ORDERS, buildQueue, committee, calibrateConformal, counterfactuals, cov
 import { DEFAULT_LIMITS4, DEFAULT_ROUTER_COSTS, buildLedger, fromBp, optimise, type Cuts, type Outcome4, type RouteSettings } from "./engine/evPolicyOptimizer";
 import { encodeCase, toCase } from "./engine/caseLink";
 import { explain, loadModel, type BrowserModel } from "./engine/gbdtScorer";
+import { actionFor, step, summary, type Action, type Mark } from "./engine/triage";
 import { moneyFormat, rateBetween, type Rates } from "./engine/money";
 import { buildLedgerRows, buildStream, clock, type StreamEvent } from "./engine/stream";
 import { Choice, Inline, MoneyCtx, pct, useMoney, type Money } from "./ui";
@@ -37,6 +38,12 @@ export function DeskModule({ rates, view, route }: { rates: Rates | null; view: 
   const [pick, setPick] = useState<Case | null>(null);
   const [near, setNear] = useState(false);
   const box = useRef<HTMLDivElement>(null);
+  const acts = useRef<Acts | null>(null);
+  const list = useRef<HTMLTableSectionElement>(null);
+  // What the analyst decided, by payment. It lasts until the page is closed and is never sent anywhere.
+  const [marks, setMarks] = useState<Record<string, Mark>>({});
+  const [help, setHelp] = useState(false);
+  const [onScreen, setOnScreen] = useState(false);
   const kk = rateBetween(rates, "INR", view);
   const money = useMemo<Money>(() => ({ view, k: kk, fmt: moneyFormat(view) }), [view, kk]);
 
@@ -81,17 +88,65 @@ export function DeskModule({ rates, view, route }: { rates: Rates | null; view: 
   }, [near]);
 
   const queue = useMemo(() => (built ? order(built.cases, by) : []), [built, by]);
+  const rows = queue.slice(0, 12);
+  const at = Math.max(0, rows.findIndex((c) => c.event.tx.id === (pick ?? queue[0])?.event.tx.id));
+
+  // Keys act only while the Desk is on screen, so a J or K read anywhere else on the page does nothing here.
+  useEffect(() => {
+    const el = box.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(([hit]) => setOnScreen(hit.isIntersecting), { threshold: 0.05 });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [built]);
+  useEffect(() => {
+    if (!onScreen || rows.length === 0) return;
+    const go = (i: number) => {
+      const c = rows[i];
+      if (!c) return;
+      setPick(c);
+      list.current?.querySelectorAll<HTMLElement>("tr")[i]?.focus({ preventScroll: false });
+    };
+    const mark = (zone: Mark | null) => {
+      const id = rows[at]?.event.tx.id;
+      if (!id) return;
+      setMarks((m) => {
+        const next = { ...m };
+        if (zone) next[id] = zone;
+        else delete next[id];
+        return next;
+      });
+      if (zone && at < rows.length - 1) go(at + 1);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      const inList = !!list.current && list.current.contains(document.activeElement);
+      const a: Action | null = actionFor(ev, ev.target as HTMLElement | null, inList);
+      if (!a) return;
+      ev.preventDefault();
+      if (a === "next") go(step(at, rows.length, 1));
+      else if (a === "prev") go(step(at, rows.length, -1));
+      else if (a === "approve" || a === "review" || a === "block") mark(a);
+      else if (a === "clear") mark(null);
+      else if (a === "link") acts.current?.link();
+      else if (a === "file") acts.current?.file();
+      else if (a === "help") setHelp((h) => !h);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onScreen, rows, at]);
   const compare = useMemo(() => (built ? ORDERS.map(([o, name]) => ({ o, name, ...topK(built.cases, o, k) })) : []), [built, k]);
   const shadow = useMemo(() => (built ? shadowRun(built.model, built.events, built.model.thresholds, built.cuts, route?.costs ?? DEFAULT_ROUTER_COSTS) : null), [built, route?.costs]);
 
   if (error) return <p className="text-lost">{error}</p>;
   if (!built || !shadow) return <div ref={box}><p className="text-smoke">{near ? "Scoring a simulated day." : "Scrolls into view, then scores a simulated day."}</p></div>;
   const shown = pick ?? queue[0] ?? null;
+  const tally = summary(rows.map((c) => ({ model: c.event.res.zone, mark: marks[c.event.tx.id], fraud: c.event.tx.isFraud })));
   const fraudInQueue = built.cases.filter((c) => c.event.tx.isFraud).length;
   const best = [...compare].sort((a, b) => b.fraudMoney - a.fraudMoney)[0];
 
   return (
     <MoneyCtx.Provider value={money}>
+      <div ref={box}>
       <p className="max-w-2xl text-[17px] leading-[1.8]">
         <span className="figure">{built.cases.length}</span> of <span className="figure">{built.events.length.toLocaleString("en")}</span> payments went to a person, <span className="figure">{fraudInQueue}</span> of them fraud. With time for{" "}
         <Inline value={k} min={5} max={60} step={5} onChange={setK} label="Cases an analyst can open" /> cases, the order decides what is found:
@@ -130,6 +185,29 @@ export function DeskModule({ rates, view, route }: { rates: Rates | null; view: 
           <p className="text-[15px]">
             Queue ordered by <Choice value={by} options={ORDERS} onChange={setBy} label="Queue order" />
           </p>
+          <p className="figure mt-3 text-[13px] text-smoke" aria-label="Keyboard shortcuts">
+            J K move · A approve · R review · B block · C link · E file ·{" "}
+            <button className="link" onClick={() => setHelp((h) => !h)} aria-expanded={help}>
+              ? help
+            </button>
+          </p>
+          {help && (
+            <dl className="mt-3 max-w-md space-y-1 text-[13px] text-ash">
+              {[
+                ["J, K, or the arrow keys", "Next and previous case. The arrows work once a row has focus."],
+                ["A, R, B", "Mark the open case approve, review or block, then move on."],
+                ["U", "Clear the mark on the open case."],
+                ["C", "Copy a link to the open case."],
+                ["E", "Download the open case file."],
+              ].map(([k, v]) => (
+                <div key={k} className="grid grid-cols-[9rem_1fr] gap-3 border-t border-rule-soft pt-1.5">
+                  <dt className="figure">{k}</dt>
+                  <dd>{v}</dd>
+                </div>
+              ))}
+              <p className="pt-2 text-smoke">Keys work while this section is on screen, never inside a field, and never with Ctrl, Cmd or Alt held. Marks stay on this page and are not sent anywhere.</p>
+            </dl>
+          )}
           <table className="mt-5 w-full text-[14px]">
             <thead>
               <tr className="eyebrow text-left">
@@ -137,36 +215,47 @@ export function DeskModule({ rates, view, route }: { rates: Rates | null; view: 
                 <th className="pb-3 text-right font-normal">Amount</th>
                 <th className="pb-3 text-right font-normal">Risk</th>
                 <th className="pb-3 pl-5 font-normal">Model</th>
+                <th className="pb-3 pl-5 font-normal">You</th>
               </tr>
             </thead>
-            <tbody>
-              {queue.slice(0, 12).map((c) => {
+            <tbody ref={list}>
+              {rows.map((c) => {
                 const [tone, text] = SET[c.set];
+                const mine = marks[c.event.tx.id];
                 return (
-                  <tr key={c.event.tx.id} className={`queue-row cursor-pointer border-t border-rule-soft ${shown?.event.tx.id === c.event.tx.id ? "bg-ground-2" : ""}`} onClick={() => setPick(c)} aria-selected={shown?.event.tx.id === c.event.tx.id}>
+                  <tr key={c.event.tx.id} tabIndex={0} className={`queue-row cursor-pointer border-t border-rule-soft outline-none focus-visible:bg-ground-2 ${shown?.event.tx.id === c.event.tx.id ? "bg-ground-2" : ""}`} onClick={() => setPick(c)} aria-selected={shown?.event.tx.id === c.event.tx.id}>
                     <td className="figure py-2.5 text-ash">{clock(c.event.tx.ts)}</td>
                     <td className="figure py-2.5 text-right">{money.fmt(c.event.tx.amount * money.k, 2)}</td>
                     <td className="figure py-2.5 text-right text-ash">{pct(c.event.res.p, c.event.res.p < 0.1 ? 1 : 0)}</td>
                     <td className={`py-2.5 pl-5 ${tone}`}>{text}</td>
+                    <td className={`py-2.5 pl-5 ${mine ? ZONES[mine][0] : "text-smoke"}`}>{mine ? ZONES[mine][1] : "·"}</td>
                   </tr>
                 );
               })}
             </tbody>
           </table>
+          {tally.n > 0 && (
+            <p className="mt-4 max-w-md text-[14px] text-ash" aria-live="polite">
+              You marked <span className="figure text-bone">{tally.n}</span>: <span className="figure text-bone">{tally.agree}</span> the same as the model. Of the <span className="figure text-bone">{tally.stopped}</span> you stopped, <span className="figure text-bone">{tally.stoppedFraud}</span> were fraud; of the approved, <span className="figure text-bone">{tally.approvedFraud}</span> were. Fraud here is the simulator's own label.
+            </p>
+          )}
           <p className="mt-4 text-[13px] text-smoke">
             {built.conformal.qFraud === Infinity && <span className="text-declined">Too few fraud cases to calibrate: every payment is called unsure. </span>}
             Conformal, 90%: calibrated on one simulated history, checked on another. It covered {pct(built.cov.fraud)} of the fraud ({built.cov.fraudRows.toLocaleString("en")} payments) and {pct(built.cov.genuine)} of the genuine, and was sure about {pct(built.cov.sure, 0)} of all payments.
           </p>
         </div>
-        {shown && <CaseFile key={shown.event.tx.id} c={shown} built={built} />}
+        {shown && <CaseFile key={shown.event.tx.id} c={shown} built={built} acts={acts} />}
       </div>
 
       <ShadowPanel s={shadow} cuts={built.cuts} from={built.challengerFrom} />
+      </div>
     </MoneyCtx.Provider>
   );
 }
 
-function CaseFile({ c, built }: { c: Case; built: Built }) {
+type Acts = { link: () => void; file: () => void };
+
+function CaseFile({ c, built, acts }: { c: Case; built: Built; acts: React.MutableRefObject<Acts | null> }) {
   const m = useMoney();
   const e = c.event;
   const why = useMemo(() => explain(built.model, e.x, e.tx), [built.model, e]);
@@ -179,6 +268,21 @@ function CaseFile({ c, built }: { c: Case; built: Built }) {
   const [tone, text] = ZONES[e.res.zone];
   const [setTone, setText] = SET[c.set];
   const pack = () => evidence(built.model, e, why, built.events);
+  const copyLink = () => {
+    const url = `${location.origin}${location.pathname}#case=${encodeCase(toCase({ tx: e.tx, res: e.res, rule: e.rule ?? null, set: c.set, why, model: built.model.version }))}`;
+    navigator.clipboard.writeText(url).then(
+      () => setLinked("copied"),
+      () => setLinked(url),
+    );
+  };
+  const saveFile = () => download(`case-${e.tx.id}.json`, "application/json", JSON.stringify(pack(), null, 2));
+  // The latest versions of these, for the keys to call.
+  useEffect(() => {
+    acts.current = { link: copyLink, file: saveFile };
+    return () => {
+      acts.current = null;
+    };
+  });
   return (
     <div>
       <p className="eyebrow">Case</p>
@@ -218,7 +322,7 @@ function CaseFile({ c, built }: { c: Case; built: Built }) {
         <p className="mt-2 text-[13px] text-smoke">One feature at a time, to the nearest value from training that the full model would approve. It shows what the decision rests on, not what a fraudster could change.</p>
       </div>
       <div className="mt-8 flex flex-wrap items-baseline gap-x-6 gap-y-2 text-[15px]">
-        <button className="link" onClick={() => download(`case-${e.tx.id}.json`, "application/json", JSON.stringify(pack(), null, 2))}>
+        <button className="link" onClick={saveFile}>
           Case file, JSON
         </button>
         <button className="link" onClick={() => download(`case-${e.tx.id}.txt`, "text/plain", evidenceText(pack()))}>
@@ -232,16 +336,7 @@ function CaseFile({ c, built }: { c: Case; built: Built }) {
         <button className="link" onClick={() => download(`record-${e.tx.id}.json`, "application/json", JSON.stringify(rec, null, 2))}>
           Flight record
         </button>
-        <button
-          className="link"
-          onClick={() => {
-            const url = `${location.origin}${location.pathname}#case=${encodeCase(toCase({ tx: e.tx, res: e.res, rule: e.rule ?? null, set: c.set, why, model: built.model.version }))}`;
-            navigator.clipboard.writeText(url).then(
-              () => setLinked("copied"),
-              () => setLinked(url),
-            );
-          }}
-        >
+        <button className="link" onClick={copyLink}>
           Copy a link to this case
         </button>
         {linked === "copied" && <span className="text-ash">Copied. The link holds this simulated case and nothing else.</span>}
