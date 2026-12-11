@@ -23,7 +23,7 @@ export function ChaosBar({ onInject, last }: { onInject: (k: AttackKind) => void
   );
 }
 
-type Tally = { serial: number; kind: AttackKind; n: number; flagged: number; blocked: number; first: number; through: number; stopped: number; byRule: number };
+type Tally = { serial: number; kind: AttackKind; n: number; flagged: number; blocked: number; first: number; through: number; stopped: number; byRule: number; released: number };
 
 export function tally(events: StreamEvent[]): Tally[] {
   const by = new Map<number, StreamEvent[]>();
@@ -44,7 +44,8 @@ export function tally(events: StreamEvent[]): Tally[] {
         first,
         through: mine.filter((e) => e.tx.isFraud && e.res.zone === "approve").reduce((a, e) => a + e.tx.amount, 0),
         stopped: mine.filter((e) => e.tx.isFraud && e.res.zone !== "approve").reduce((a, e) => a + e.tx.amount, 0),
-        byRule: mine.filter((e) => e.rule).length,
+        byRule: mine.filter((e) => e.rule && e.res.zone !== "approve").length,
+        released: mine.filter((e) => e.rule && e.res.zone === "approve").length,
       };
     })
     .sort((a, b) => b.serial - a.serial);
@@ -75,6 +76,7 @@ export function AttackReport({ events }: { events: StreamEvent[] }) {
                 <td className="py-2.5">
                   {NAME[r.kind]}
                   {r.byRule > 0 && <span className="ml-2 text-[13px] text-smoke">{r.byRule} by rule</span>}
+                  {r.released > 0 && <span className="ml-2 text-[13px] text-smoke">{r.released} released as a sale</span>}
                 </td>
                 <td className="figure py-2.5 text-right">{r.n}</td>
                 <td className={`figure py-2.5 text-right ${sale && r.flagged ? "text-declined" : ""}`}>

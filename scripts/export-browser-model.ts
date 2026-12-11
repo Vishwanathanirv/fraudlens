@@ -30,7 +30,7 @@ const OUT = "apps/web/public/models/gbdt_v1.json";
 const PR_TOLERANCE = 0.003; // validation PR-AUC a pruned model may lose
 const MISSED_EXPOSURE = 0.0005; // validation target; the 0.1% bound is checked on the test window
 const REVIEW_COST = 500;
-const GATE_AMOUNT_CAP = 10_000; // at or above this the gatekeeper never short-circuits
+const GATE_AMOUNT_CAP = Number(process.env.GATE_CAP ?? 5_000); // at or above this the gatekeeper never short-circuits
 const sigmoid = (z: number) => 1 / (1 + Math.exp(-z));
 
 const bundle = JSON.parse(readFileSync("models/model.json", "utf8")) as ModelBundle;
@@ -136,20 +136,26 @@ const gateCutoff = Math.floor(sorted[lo] * 1e4) / 1e4;
 const gateValid = exposure(gV, pV, valid, gateCutoff);
 const gateTest = exposure(gT, pT, test, gateCutoff);
 
-// 4b. A history nobody trained or selected on: a different seed, so different customers and merchants.
-const fresh: Row[] = [];
-{
+// 4b. Histories nobody trained on: other seeds, so different customers and merchants. The first was used to
+// choose the amount cap; the second was not looked at until the cap was fixed, and is the independent check.
+const freshSet = (offset: number): Row[] => {
+  const rows: Row[] = [];
   const fs0 = Date.UTC(2026, 6, 1);
-  const fsim = new PaymentSimulator({ seed: seed + 1, customers: 4000 });
+  const fsim = new PaymentSimulator({ seed: seed + offset, customers: 4000 });
   const fstore = new FeatureStore();
   for (const t of fsim.generate(45, fs0)) {
     const x = toVector(fstore.process(t));
-    if (t.ts >= fs0 + 14 * 86_400_000) fresh.push({ x, y: t.isFraud ? 1 : 0, amount: t.amount });
+    if (t.ts >= fs0 + 14 * 86_400_000) rows.push({ x, y: t.isFraud ? 1 : 0, amount: t.amount });
   }
-}
+  return rows;
+};
+const fresh = freshSet(1);
+const fresh2 = freshSet(2);
 const mF = marginsOf(quantised, fresh);
 const pF = mF.map((m) => calibrate(calibrator, sigmoid(m)));
 const gateFresh = exposure(marginsOf(gateModel, fresh), pF, fresh, gateCutoff);
+const pF2 = marginsOf(quantised, fresh2).map((m) => calibrate(calibrator, sigmoid(m)));
+const gateFresh2 = exposure(marginsOf(gateModel, fresh2), pF2, fresh2, gateCutoff);
 const freshQuality = { rocAuc: rocAuc(pF, ys(fresh)), prAuc: averagePrecision(pF, ys(fresh)), rows: fresh.length, fraud: ys(fresh).reduce((a, b) => a + b, 0) };
 
 // 5. Test-window quality, size and speed.
@@ -183,7 +189,7 @@ const artifact = {
     quantisation: { maxMarginDelta: maxDelta, scoresMoved: flipped },
     validation: { prAucFull: fullPrValid, prAucKept: pr(mQuantV, valid), prTolerance: PR_TOLERANCE },
     test: { full: { rocAuc: fullTest.rocAuc, prAuc: fullTest.prAuc }, kept: prunedTest },
-    gate: { trees: GATE_TREES, amountCap: GATE_AMOUNT_CAP, missedExposureLimit: MISSED_EXPOSURE, valid: gateValid, test: gateTest, fresh: gateFresh },
+    gate: { trees: GATE_TREES, amountCap: GATE_AMOUNT_CAP, missedExposureLimit: MISSED_EXPOSURE, valid: gateValid, test: gateTest, fresh: gateFresh, fresh2: gateFresh2 },
     fresh: freshQuality,
     microseconds: { score: scoreUs, scoreWithShap: shapUs },
     rows: { valid: valid.length, test: test.length, testFraud: yT.reduce((a, b) => a + b, 0) },

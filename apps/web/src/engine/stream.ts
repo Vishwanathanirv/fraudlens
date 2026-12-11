@@ -42,8 +42,11 @@ export type Stream = {
 
 const DAY = 86_400_000;
 
-export function buildStream(model: BrowserModel, opts: { seed?: number; customers?: number; warmDays?: number; liveDays?: number } = {}): Stream {
-  const { seed = 2026, customers = 1500, warmDays = 8, liveDays = 1 } = opts;
+/** A merchant sale: this many other cards in ten minutes, at this many times the merchant's own pace. */
+export const SALE = { cards: 25, burst: 8, hourly: 1 } as const;
+
+export function buildStream(model: BrowserModel, opts: { seed?: number; customers?: number; warmDays?: number; liveDays?: number; releaseSales?: boolean } = {}): Stream {
+  const { seed = 2026, customers = 1500, warmDays = 8, liveDays = 1, releaseSales = true } = opts;
   const start = Date.UTC(2026, 6, 1);
   const sim = new PaymentSimulator({ seed, customers });
   const all = sim.generate(warmDays + liveDays, start).sort((a, b) => a.ts - b.ts);
@@ -83,6 +86,12 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
       const x = toVector(features);
       let res = score(model, x, tx.amount);
       const event: StreamEvent = { seq: at, tx, x, features, signals, res };
+      // Sale release: a review during a genuine surge at one merchant, with nothing else unusual about the card, is let through.
+      if (releaseSales && res.zone === "review" && signals.merchantCards10m >= SALE.cards && signals.merchantBurst >= SALE.burst && signals.n7d > 0 && signals.n1h <= SALE.hourly && signals.cardDevices7d === 1 && signals.deviceOtherCards24h === 0 && (signals.speedKmh === null || signals.speedKmh < 300)) {
+        res = { ...res, zone: "approve" };
+        event.res = res;
+        event.rule = `Sale at this merchant: ${signals.merchantCards10m} other cards in 10 minutes, and this card is known, on its usual device, with no other activity`;
+      }
       // Structuring watch: three or more payments just under the reporting cap from one device or merchant in a day.
       if (signals.nearCap24h >= 3 && res.zone === "approve") {
         res = score(model, x, tx.amount, false);
@@ -90,7 +99,7 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
         event.res = res;
         event.rule = `${signals.nearCap24h} payments just under ${REPORTING_CAP.toLocaleString("en-IN")} from one device or merchant in a day`;
       }
-      if (res.zone !== "approve") event.why = explain(model, x, tx);
+      if (res.zone !== "approve" || event.rule) event.why = explain(model, x, tx);
       store.update(tx);
       windows.record(asEvent(tx));
       detector.add({ txId: tx.id, ts: tx.ts, cardId: tx.cardId, deviceId: tx.deviceId, merchantId: tx.merchantId, amount: tx.amount, probability: res.p, decision: res.zone === "approve" ? "approve" : res.zone, isFraud: tx.isFraud });

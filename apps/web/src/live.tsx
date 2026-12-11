@@ -212,9 +212,9 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
           </Note>
         </Fact>
         <Fact label="Gate misses">
-          {pct(s.gate.fresh.missed, 2)} of fraud money
+          {pct(Math.max(s.gate.test.missed, s.gate.fresh.missed, s.gate.fresh2.missed), 2)} of fraud money, worst of three
           <Note>
-            test {pct(s.gate.test.missed, 2)}, bound 0.10%; set on validation to {pct(s.gate.missedExposureLimit, 2)}. Clears {pct(s.gate.fresh.skipRate, 0)}. Payments of {moneyFormatInr(s.gate.amountCap)} or more always go to the full model
+            test {pct(s.gate.test.missed, 2)}, two fresh seeds {pct(s.gate.fresh.missed, 2)} and {pct(s.gate.fresh2.missed, 2)}; bound 0.10%. The amount cap was chosen on the first fresh seed, the second was not looked at until then. Clears {pct(s.gate.fresh.skipRate, 0)}. Payments of {moneyFormatInr(s.gate.amountCap)} or more always go to the full model
           </Note>
         </Fact>
         <Fact label="Speed here">
@@ -255,7 +255,7 @@ function Detail({ model, stream, e, why, retry, onRetry }: { model: BrowserModel
       <p className="figure mt-2 text-[14px] text-ash">
         {m.fmt(e.tx.amount * m.k, 2)} · {e.tx.category.replace("_", " ")} · {e.tx.channel} · {e.res.stage === "gate" ? `first ${model.gate.trees} trees were enough` : "full model"}
       </p>
-      {e.res.zone !== "approve" && (why.reasons.length > 0 || e.rule) && (
+      {(e.res.zone !== "approve" || e.rule) && (why.reasons.length > 0 || e.rule) && (
         <ul className="mt-6 space-y-1.5 text-[15px]">
           {(e.rule ? [e.rule, ...why.reasons] : why.reasons).map((r) => (
             <li key={r}>{r}</li>

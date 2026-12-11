@@ -29,7 +29,7 @@ export type ModelStats = {
   quantisation: { maxMarginDelta: number; scoresMoved: number };
   validation: { prAucFull: number; prAucKept: number; prTolerance: number };
   test: { full: { rocAuc: number; prAuc: number }; kept: { rocAuc: number; prAuc: number } };
-  gate: { trees: number; amountCap: number; missedExposureLimit: number; valid: Exposure; test: Exposure; fresh: Exposure };
+  gate: { trees: number; amountCap: number; missedExposureLimit: number; valid: Exposure; test: Exposure; fresh: Exposure; fresh2: Exposure };
   fresh: { rocAuc: number; prAuc: number; rows: number; fraud: number };
   rows: { valid: number; test: number; testFraud: number };
   bytes: { raw: number; gzip: number };

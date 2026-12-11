@@ -96,3 +96,11 @@ describe("the stream", () => {
     expect(flagged).toBeGreaterThan(0);
   });
 });
+
+describe("gatekeeper bound", () => {
+  it("misses under 0.1% of fraud money on every window it was measured on", () => {
+    const g = model.stats.gate;
+    for (const w of [g.valid, g.test, g.fresh, g.fresh2]) expect(w.missed).toBeLessThan(0.001);
+    expect(g.amountCap).toBe(model.gate.amountCap);
+  });
+});

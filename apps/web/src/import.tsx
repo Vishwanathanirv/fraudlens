@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { Table } from "./engine/csv";
 import type { Dataset } from "./engine/dataset";
+import { xlsxToTable } from "./engine/xlsx";
 import { currencyList, type Rates } from "./engine/money";
 import { buildDataset, FIELD_LABEL, guessMapping, REQUIRED, TEMPLATE, type Field, type Mapping } from "./engine/mapping";
 
@@ -57,13 +58,13 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
       setError("Over 300 MB. Export fewer days or fewer columns.");
       return;
     }
-    if (/\.(xlsx|xls|numbers)$/i.test(f.name)) {
-      setError("Save the sheet as CSV first (File, Save as, CSV).");
+    if (/\.(xls|numbers)$/i.test(f.name)) {
+      setError("Save the sheet as .xlsx or CSV first (File, Save as).");
       return;
     }
     try {
       setBusy(`Reading ${f.name}…`);
-      const t = await parseInWorker(await f.text());
+      const t = /\.xlsx$/i.test(f.name) ? await xlsxToTable(await f.arrayBuffer()) : await parseInWorker(await f.text());
       setMap(recall(t.header) ?? guessMapping(t.header));
       setTable({ t, name: f.name });
     } catch (e) {
@@ -163,7 +164,7 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
       <input
         ref={input}
         type="file"
-        accept=".csv,.tsv,.txt,text/csv,text/plain"
+        accept=".csv,.tsv,.txt,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         className="hidden"
         aria-label="Your transactions file"
         onChange={(e) => {

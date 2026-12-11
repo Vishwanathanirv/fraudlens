@@ -182,3 +182,40 @@ function drain2(s: ReturnType<typeof buildStream>) {
   for (let e = s.next(); e; e = s.next()) out.push(e);
   return out;
 }
+
+describe("sale release", () => {
+  const dayWith = (release: boolean, kinds: AttackKind[]) => {
+    const s = buildStream(model, { seed: 2026, customers: 1500, warmDays: 8, liveDays: 1, releaseSales: release });
+    const out: StreamEvent[] = [];
+    for (let i = 0; i < 700; i++) out.push(s.next()!);
+    for (const k of kinds) s.inject(k);
+    for (let e = s.next(); e; e = s.next()) out.push(e);
+    return out;
+  };
+  const sale = (evs: StreamEvent[]) => evs.filter((e) => attackOf(e.tx.id)?.kind === "flash_sale");
+  const all: AttackKind[] = ["card_testing", "takeover", "travel", "smurfing", "flash_sale"];
+
+  it("holds fewer genuine buyers in a sale, and says why for each one it lets through", () => {
+    const off = sale(dayWith(false, all)).filter((e) => e.res.zone !== "approve").length;
+    const on = sale(dayWith(true, all));
+    const held = on.filter((e) => e.res.zone !== "approve").length;
+    expect(held).toBeLessThan(off);
+    const released = on.filter((e) => e.rule?.startsWith("Sale at this merchant"));
+    expect(released.length).toBe(off - held);
+    for (const e of released) {
+      expect(e.res.zone).toBe("approve");
+      expect(e.signals.merchantCards10m).toBeGreaterThanOrEqual(25);
+      expect(e.signals.cardDevices7d).toBe(1);
+      expect(e.signals.deviceOtherCards24h).toBe(0);
+    }
+  });
+  it("never lets fraud through that it would otherwise have held", () => {
+    const heldFraud = (evs: StreamEvent[]) => evs.filter((e) => e.tx.isFraud && e.res.zone !== "approve").map((e) => e.tx.id);
+    expect(heldFraud(dayWith(true, all))).toEqual(heldFraud(dayWith(false, all)));
+  });
+  it("does nothing on an ordinary day", () => {
+    const a = dayWith(false, []).map((e) => `${e.tx.id}:${e.res.zone}`);
+    const b = dayWith(true, []).map((e) => `${e.tx.id}:${e.res.zone}`);
+    expect(b).toEqual(a);
+  });
+});

@@ -88,3 +88,32 @@ describe("platform pace", () => {
     expect(g.velocityRatioNormalised).toBeLessThan(g.velocityRatio / 5);
   });
 });
+
+describe("merchant surge", () => {
+  const at = (n: number, card: string, ts: number, merchantId = "m1"): Event => ({ id: `s${n}`, ts, cardId: card, deviceId: `d${card}`, amount: 1000, lat: 12.9, lon: 77.6, merchantId });
+  it("counts the other distinct cards in ten minutes, against the merchant's own pace", () => {
+    const w = new SlidingWindowStore();
+    const t0 = Date.UTC(2026, 0, 1);
+    // A quiet merchant: one card an hour for 10 hours.
+    for (let i = 0; i < 10; i++) w.record(at(i, `c${i}`, t0 + i * 3_600_000));
+    const quiet = w.signals(at(99, "cx", t0 + 10 * 3_600_000));
+    expect(quiet.merchantCards10m).toBe(0);
+    // Then 30 different cards in five minutes.
+    const t1 = t0 + 10 * 3_600_000;
+    for (let i = 0; i < 30; i++) w.record(at(100 + i, `b${i}`, t1 + i * 10_000));
+    const burst = w.signals(at(200, "cz", t1 + 31 * 10_000));
+    expect(burst.merchantCards10m).toBe(30);
+    expect(burst.merchantBurst).toBeGreaterThan(8);
+    // The same card paying again is not another card, and another merchant is not affected.
+    expect(w.signals(at(201, "b3", t1 + 31 * 10_000)).merchantCards10m).toBe(29);
+    expect(w.signals(at(202, "cz", t1 + 31 * 10_000, "m2")).merchantCards10m).toBe(0);
+  });
+  it("ignores a payment recorded twice", () => {
+    const w = new SlidingWindowStore();
+    const t0 = Date.UTC(2026, 0, 1);
+    w.record(at(1, "a", t0));
+    w.record(at(1, "a", t0));
+    w.record(at(2, "b", t0 + 1000));
+    expect(w.signals(at(3, "z", t0 + 2000)).merchantCards10m).toBe(2);
+  });
+});

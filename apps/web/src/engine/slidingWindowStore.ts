@@ -43,6 +43,10 @@ export type Signals = {
   nearCap24h: number;
   /** Platform arrivals over the last 5 minutes against its own 24-hour pace; 1 is normal. */
   surge: number;
+  /** Distinct other cards that paid this merchant in the last 10 minutes. */
+  merchantCards10m: number;
+  /** That count against the merchant's own 24-hour pace of distinct cards per 10 minutes; 1 is normal. */
+  merchantBurst: number;
   /** Card payments in the last hour against its own hourly pace. */
   velocityRatio: number;
   /** The same ratio divided by the surge when the platform is busy, so a sale does not read as a burst. */
@@ -79,6 +83,7 @@ export class SlidingWindowStore {
   private platform: Ring = { ts: [], head: 0 };
   private seen = new Set<string>();
   private near = new Map<string, number[]>();
+  private merchants = new Map<string, { ts: number[]; card: string[]; head: number }>();
   /** Latest timestamp recorded, so signals for an out-of-order payment still read forwards. */
   private clock = 0;
 
@@ -108,6 +113,18 @@ export class SlidingWindowStore {
     if (!d) this.devices.set(e.deviceId, (d = new Map()));
     d.set(e.cardId, e.ts);
     if (inBand(e.amount)) for (const key of this.nearKeys(e)) (this.near.get(key) ?? this.near.set(key, []).get(key)!).push(e.ts);
+    if (e.merchantId) {
+      let m = this.merchants.get(e.merchantId);
+      if (!m) this.merchants.set(e.merchantId, (m = { ts: [], card: [], head: 0 }));
+      m.ts.push(e.ts);
+      m.card.push(e.cardId);
+      while (m.head < m.ts.length && m.ts[m.head] < e.ts - DAY) m.head++;
+      if (m.head > 256 && m.head > m.ts.length / 2) {
+        m.ts = m.ts.slice(m.head);
+        m.card = m.card.slice(m.head);
+        m.head = 0;
+      }
+    }
     this.platform.ts.push(e.ts);
     prune(this.platform, e.ts - DAY);
     return true;
@@ -155,6 +172,7 @@ export class SlidingWindowStore {
     const d = this.devices.get(e.deviceId);
     if (d) for (const [card, ts] of d) if (card !== e.cardId && now - ts <= DAY && now - ts >= 0) others++;
 
+    const { cards10m, burst } = this.merchantSurge(e);
     const surge = this.surge(now);
     const hourly = Math.max(n7d / (7 * 24), 0.25);
     const velocityRatio = n1h / hourly;
@@ -174,6 +192,8 @@ export class SlidingWindowStore {
       cardDevices7d: devices7d.size,
       nearCap24h: this.nearCount(e),
       surge,
+      merchantCards10m: cards10m,
+      merchantBurst: burst,
       velocityRatio,
       velocityRatioNormalised: velocityRatio / Math.max(1, surge),
     };
@@ -191,6 +211,19 @@ export class SlidingWindowStore {
       most = Math.max(most, n);
     }
     return most + 1;
+  }
+
+  private merchantSurge(e: Event): { cards10m: number; burst: number } {
+    const m = e.merchantId ? this.merchants.get(e.merchantId) : undefined;
+    if (!m) return { cards10m: 0, burst: 1 };
+    const recent = new Set<string>();
+    for (let i = m.head; i < m.ts.length; i++) {
+      const age = e.ts - m.ts[i];
+      if (age >= 0 && age <= 10 * MIN && m.card[i] !== e.cardId) recent.add(m.card[i]);
+    }
+    const span = Math.min(DAY, Math.max(HOUR, m.ts.length - m.head ? e.ts - m.ts[m.head] : HOUR)) / (10 * MIN);
+    const pace = Math.max(0.05, (m.ts.length - m.head) / span);
+    return { cards10m: recent.size, burst: recent.size / pace };
   }
 
   /** Platform arrivals in the last 5 minutes, per minute, over the last 24 hours' per-minute pace. */

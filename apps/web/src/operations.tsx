@@ -2,6 +2,7 @@ import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { backtest, RECENT_SHARE, type RuleReport } from "./engine/backtest";
 import { parseTable, type Table } from "./engine/csv";
 import type { Dataset } from "./engine/dataset";
+import { xlsxToTable } from "./engine/xlsx";
 import { DISPUTE_FIELDS, DISPUTES_TEMPLATE, guessDisputeMapping, joinDisputes, type DisputeMapping } from "./engine/disputes";
 import { calibration } from "./engine/calibration";
 import { compareModels } from "./engine/compare";
@@ -215,11 +216,11 @@ function DisputesJoin({ d, onJoin }: { d: Dataset; onJoin: (next: Dataset, note:
   const [busy, setBusy] = useState(false);
   const open = async (file: File) => {
     setError(null);
-    if (/\.(xlsx|xls|numbers)$/i.test(file.name)) return setError("Save the sheet as CSV first.");
+    if (/\.(xls|numbers)$/i.test(file.name)) return setError("Save the sheet as .xlsx or CSV first.");
     try {
       setBusy(true);
       // Parsed here, not in a worker: loading a worker script now would be a network request after your file opened.
-      const t = parseTable(await file.text());
+      const t = /\.xlsx$/i.test(file.name) ? await xlsxToTable(await file.arrayBuffer()) : parseTable(await file.text());
       setMap(guessDisputeMapping(t.header));
       setTable({ t, name: file.name });
     } catch (e) {
@@ -295,7 +296,7 @@ function DisputesJoin({ d, onJoin }: { d: Dataset; onJoin: (next: Dataset, note:
       <input
         ref={input}
         type="file"
-        accept=".csv,.tsv,.txt,text/csv,text/plain"
+        accept=".csv,.tsv,.txt,.xlsx,text/csv,text/plain,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         className="hidden"
         aria-label="Your disputes file"
         onChange={(e) => {
