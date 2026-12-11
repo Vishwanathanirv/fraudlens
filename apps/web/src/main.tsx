@@ -19,6 +19,8 @@ import { cheapest, DEFAULT_COSTS, DEFAULT_STAFFING, evaluate, type Costs, type O
 import { dimensions, segment, type Dimension } from "./engine/segments";
 import { Import } from "./import";
 import { LiveModule } from "./live";
+import { RouterModule } from "./router";
+import { DEFAULT_LIMITS4, DEFAULT_ROUTER_COSTS, type RouteSettings } from "./engine/evPolicyOptimizer";
 import { Amount, Choice, Count, Inline, MoneyCtx, pct, Section, Stat, useMoney, type Money } from "./ui";
 
 // Load every font subset up front (currency signs and accented letters live in the extended ones),
@@ -28,7 +30,7 @@ for (const font of ['16px "Instrument Serif"', '16px "Hanken Grotesk Variable"',
 
 /* ───────────── settings in the address, so a view can be shared (never the data itself) */
 
-type Settings = { costs: Costs; staffing: Staffing; view: string; rules: Rule[]; limits: Limits; mature: boolean };
+type Settings = { costs: Costs; staffing: Staffing; view: string; rules: Rule[]; limits: Limits; mature: boolean; route: RouteSettings | null };
 const LIMIT_KEYS: [keyof Limits, string][] = [
   ["visaRatio", "vr"],
   ["visaCount", "vc"],
@@ -54,6 +56,13 @@ function readHash(): Partial<Settings> {
   if (rules) out.rules = rules;
   if (LIMIT_KEYS.some(([, k]) => n(k) !== undefined)) out.limits = Object.fromEntries(LIMIT_KEYS.map(([f, k]) => [f, n(k) === undefined ? DEFAULT_LIMITS[f] : f.endsWith("Ratio") ? n(k)! / 100 : n(k)!])) as Limits;
   if (p.get("mat") === "1") out.mature = true;
+  // The router's link keys: cutoffs in basis points of probability, limits, and the costs it lets you set.
+  if (n("t3") !== undefined) {
+    const d = DEFAULT_ROUTER_COSTS;
+    const t3 = n("t3")!;
+    const t2 = Math.min(n("t2") ?? t3, t3);
+    out.route = { t1: Math.min(n("t1") ?? t2, t2), t2, t3, maxBps: n("mb") ?? DEFAULT_LIMITS4.maxBps, minApproval: (n("ap") ?? DEFAULT_LIMITS4.minApproval * 100) / 100, costs: { ...d, review: n("rv") ?? d.review, stepUp: n("ss") ?? d.stepUp, dropoff: (n("sd") ?? d.dropoff * 100) / 100, margin: (n("mg") ?? d.margin * 100) / 100 } };
+  }
   return out;
 }
 function writeHash(s: Settings) {
@@ -61,6 +70,18 @@ function writeHash(s: Settings) {
   if (s.rules.some((r) => r.x.trim())) p.set("r", encodeRules(s.rules));
   for (const [f, k] of LIMIT_KEYS) if (s.limits[f] !== DEFAULT_LIMITS[f]) p.set(k, String(f.endsWith("Ratio") ? +(s.limits[f] * 100).toFixed(2) : s.limits[f]));
   if (s.mature) p.set("mat", "1");
+  if (s.route) {
+    const r = s.route;
+    p.set("t1", String(r.t1));
+    p.set("t2", String(r.t2));
+    p.set("t3", String(r.t3));
+    p.set("mb", String(r.maxBps));
+    p.set("ap", String(+(r.minApproval * 100).toFixed(2)));
+    p.set("rv", String(+r.costs.review.toFixed(2)));
+    p.set("ss", String(+r.costs.stepUp.toFixed(2)));
+    p.set("sd", String(+(r.costs.dropoff * 100).toFixed(2)));
+    p.set("mg", String(+(r.costs.margin * 100).toFixed(2)));
+  }
   history.replaceState(null, "", `#${p}`);
 }
 
@@ -449,6 +470,7 @@ const NAV = [
   ["#calibration", "Calibration"],
   ["#models", "Models"],
   ["#drift", "Drift"],
+  ["#router", "Router"],
   ["#live", "Live"],
   ["#data", "Your data"],
   ["#method", "Method"],
@@ -460,7 +482,7 @@ function App() {
   const [own, setOwn] = useState<{ d: Dataset; at: number; note: string | null } | null>(null);
   const [rates, setRates] = useState<Rates | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState(init.view ?? "EUR");
+  const [view, setView] = useState(init.view ?? "INR");
   const [model, setModel] = useState("gbdt");
   const [costs, setCosts] = useState<Costs>(init.costs ?? DEFAULT_COSTS);
   const [staffing, setStaffing] = useState<Staffing>(init.staffing ?? DEFAULT_STAFFING);
@@ -468,6 +490,7 @@ function App() {
   const [ruleState, setRules] = useState<Rule[] | null>(init.rules ?? null);
   const [limits, setLimits] = useState<Limits>(init.limits ?? DEFAULT_LIMITS);
   const [mature, setMature] = useState(init.mature ?? false);
+  const [route, setRoute] = useState<RouteSettings | null>(init.route ?? null);
   // After a disputes join, the lines are re-tuned on the data shown (the mature part, if that is on).
   const [retune, setRetune] = useState(false);
   useEffect(() => {
@@ -490,7 +513,7 @@ function App() {
       setRetune(false);
     }
   }, [d, th, model, costs, retune]);
-  useEffect(() => writeHash({ costs, staffing, view, rules: ruleState ?? [], limits, mature }), [costs, staffing, view, ruleState, limits, mature]);
+  useEffect(() => writeHash({ costs, staffing, view, rules: ruleState ?? [], limits, mature, route }), [costs, staffing, view, ruleState, limits, mature, route]);
 
   // A currency we can't convert to (no rates loaded, or an unknown code in a link) shows the original.
   const shown = d && !canShow(rates, view, d.currency) ? d.currency : view;
@@ -686,6 +709,10 @@ function App() {
               />
             </Section>
           )}
+
+          <Section id="router" kicker="Router" title="Four zones, one policy.">
+            <RouterModule rates={rates} view={shown} route={route} setRoute={setRoute} />
+          </Section>
 
           <Section id="live" kicker="Live" title="Score a stream, payment by payment.">
             <LiveModule rates={rates} view={shown} />

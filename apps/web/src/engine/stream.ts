@@ -102,3 +102,27 @@ export function clock(ts: number): string {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
 }
+
+/**
+ * A scored history for pricing policies: days of simulated payments the model never trained on
+ * (a different seed), each with its full-model calibrated risk, amount and true label.
+ */
+export function buildLedgerRows(model: BrowserModel, opts: { seed?: number; customers?: number; warmDays?: number; days?: number } = {}): { p: number; amount: number; fraud: 0 | 1 }[] {
+  const { seed = 7, customers = 2500, warmDays = 7, days = 4 } = opts;
+  const start = Date.UTC(2026, 8, 1);
+  const sim = new PaymentSimulator({ seed, customers });
+  const all = sim.generate(warmDays + days, start).sort((a, b) => a.ts - b.ts);
+  const cut = start + warmDays * DAY;
+  const store = new FeatureStore();
+  const rows: { p: number; amount: number; fraud: 0 | 1 }[] = [];
+  for (const t of all) {
+    if (t.ts < cut) {
+      store.process(t);
+      continue;
+    }
+    const x = toVector(store.compute(t));
+    rows.push({ p: score(model, x, t.amount, false).p, amount: t.amount, fraud: t.isFraud ? 1 : 0 });
+    store.update(t);
+  }
+  return rows;
+}

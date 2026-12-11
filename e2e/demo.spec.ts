@@ -7,7 +7,7 @@ test("loads the real test window with the cheapest policy", async ({ page }) => 
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.goto("/");
-  await expect(page.locator("h1")).toContainText("of €7,729 fraud");
+  await expect(page.locator("h1")).toContainText(/of ₹[\d,]+ fraud/);
   await expect(page.locator("header")).toContainText("56,962 payments");
   await expect(page).toHaveURL(/#a=2&min=6/);
   expect(errors).toEqual([]);
