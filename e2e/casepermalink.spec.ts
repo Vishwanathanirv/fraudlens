@@ -24,7 +24,7 @@ test("a copied case opens in a fresh tab as a card and waterfall, with nothing e
   fresh.on("request", (r) => requests.push(new URL(r.url()).pathname));
   const errors: string[] = [];
   fresh.on("pageerror", (e) => errors.push(e.message));
-  await fresh.goto(url.replace(/^https?:\/\/[^/]+/, "http://localhost:4173"));
+  await fresh.goto(url.replace(/^https?:\/\/[^/]+/, ""));
   await expect(fresh.getByRole("button", { name: "Close shared case" })).toBeVisible();
   await expect(fresh.getByText(/Shared case · simulated payment/)).toBeVisible();
   await expect(fresh.getByText(/The effects add up exactly\./)).toBeVisible();
@@ -40,7 +40,7 @@ test("the shared view converts money and says where the rate comes from", async 
   const { url } = await copyCase(page);
   const ctx = await browser.newContext();
   const fresh = await ctx.newPage();
-  await fresh.goto(url.replace(/^https?:\/\/[^/]+/, "http://localhost:4173"));
+  await fresh.goto(url.replace(/^https?:\/\/[^/]+/, ""));
   const sel = fresh.getByRole("combobox", { name: "Currency" });
   await expect(sel).toHaveValue("INR");
   await expect(fresh.getByText(/₹/).first()).toBeVisible();
@@ -54,7 +54,7 @@ test("closing returns to the workbench and takes the case out of the address", a
   const { url } = await copyCase(page);
   const ctx = await browser.newContext();
   const fresh = await ctx.newPage();
-  await fresh.goto(url.replace(/^https?:\/\/[^/]+/, "http://localhost:4173"));
+  await fresh.goto(url.replace(/^https?:\/\/[^/]+/, ""));
   await fresh.getByRole("button", { name: "Close shared case" }).click();
   await expect(fresh.locator("h1")).toContainText("fraud", { timeout: 30_000 });
   expect(fresh.url()).not.toContain("case=");
@@ -66,7 +66,7 @@ test("closing returns to the workbench and takes the case out of the address", a
 test("a damaged link says so, and does not open an empty case", async ({ browser }) => {
   const ctx = await browser.newContext();
   const p = await ctx.newPage();
-  await p.goto("http://localhost:4173/#case=eyJ2IjoxLCJpZCI6");
+  await p.goto("/#case=eyJ2IjoxLCJpZCI6");
   await expect(p.getByText("This case link is damaged.")).toBeVisible();
   await p.getByRole("button", { name: "Open FraudLens" }).click();
   await expect(p.locator("h1")).toContainText("fraud", { timeout: 30_000 });
@@ -78,7 +78,7 @@ test("markup in a link is shown as text, never run", async ({ browser }) => {
   const p = await ctx.newPage();
   const bad = { v: 1, id: "x1", t: 1761000000000, a: 100, cat: "shop", ch: "web", p: 0.5, m: 0, base: -1, z: "review", stage: "full", s: "either", rule: null, reasons: ["<img src=x onerror=window.__hit=1>"], d: [{ f: "a", l: "<b>Bold</b>", x: 1, e: 1 }], model: "m" };
   const token = Buffer.from(JSON.stringify(bad)).toString("base64url");
-  await p.goto(`http://localhost:4173/#case=${token}`);
+  await p.goto(`/#case=${token}`);
   await expect(p.getByText("<img src=x onerror=window.__hit=1>")).toBeVisible();
   await expect(p.getByText("<b>Bold</b>")).toBeVisible();
   expect(await p.evaluate(() => (window as unknown as { __hit?: number }).__hit)).toBeUndefined();
