@@ -49,7 +49,7 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
   const [error, setError] = useState<string | null>(null);
   const [table, setTable] = useState<{ t: Table; name: string } | null>(null);
   const [map, setMap] = useState<Mapping>({});
-  const [currency, setCurrency] = useState("EUR");
+  const [currency, setCurrency] = useState("INR");
   const [dateOrder, setDateOrder] = useState<"auto" | "dmy" | "mdy">("auto");
   const [over, setOver] = useState(false);
 

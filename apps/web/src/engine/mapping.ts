@@ -25,7 +25,7 @@ export const FIELD_LABEL: Record<Field, string> = {
 
 const ALIASES: Record<Field, string[]> = {
   time: ["time", "timestamp", "date", "datetime", "created", "created_at", "transaction_date", "trans_date_trans_time", "event_time", "ts"],
-  amount: ["amount", "amt", "value", "transaction_amount", "total", "price"],
+  amount: ["amount", "amt", "value", "transaction_amount", "total", "price", "gross", "gross_amount", "tx_amt", "txn_amt"],
   score: ["score", "risk", "risk_score", "fraud_score", "probability", "prob", "prediction", "model_score"],
   fraud: ["fraud", "is_fraud", "isfraud", "label", "class", "target", "chargeback", "is_chargeback", "fraudulent"],
   id: ["id", "transaction_id", "txn_id", "trans_num", "payment_id", "charge_id", "order_id"],
@@ -35,7 +35,7 @@ const ALIASES: Record<Field, string[]> = {
   merchant: ["merchant", "merchant_name", "merchant_id", "store"],
   category: ["category", "mcc", "merchant_category", "product_category"],
   country: ["country", "country_code", "billing_country", "ip_country", "card_country"],
-  channel: ["channel", "payment_channel", "entry_mode", "type", "pos_entry_mode"],
+  channel: ["channel", "payment_channel", "entry_mode", "type", "pos_entry_mode", "rail", "payment_rail", "payment_method", "mode"],
   device: ["device", "device_id", "device_type", "fingerprint"],
   decision: ["decision", "outcome", "action", "status", "result"],
 };
@@ -44,16 +44,33 @@ const norm = (h: string) => h.trim().toLowerCase().replace(/[\s.-]+/g, "_");
 
 export type Mapping = Partial<Record<Field, number>>;
 
+/**
+ * A column whose name merely contains the word, such as amount_inr or risk_score_v2, for the four fields every
+ * file needs. Whole words only, so "discount" is not an amount; used after every exact name has been placed.
+ */
+const WORDS: Partial<Record<Field, string[]>> = {
+  time: ["timestamp", "datetime", "time", "date"],
+  amount: ["amount", "amt", "gross"],
+  score: ["score", "probability"],
+  fraud: ["fraud", "chargeback", "fraudulent"],
+};
+
 /** Best guess of which column holds which field. Each column is used at most once. */
 export function guessMapping(header: string[]): Mapping {
   const m: Mapping = {};
   const used = new Set<number>();
+  const take = (f: Field, i: number) => {
+    m[f] = i;
+    used.add(i);
+  };
   for (const f of Object.keys(ALIASES) as Field[]) {
     const i = header.findIndex((h, k) => !used.has(k) && ALIASES[f].includes(norm(h)));
-    if (i >= 0) {
-      m[f] = i;
-      used.add(i);
-    }
+    if (i >= 0) take(f, i);
+  }
+  for (const f of Object.keys(WORDS) as Field[]) {
+    if (m[f] !== undefined) continue;
+    const i = header.findIndex((h, k) => !used.has(k) && norm(h).split("_").some((w) => WORDS[f]!.includes(w)));
+    if (i >= 0) take(f, i);
   }
   return m;
 }

@@ -13,7 +13,7 @@ test("every payment downloads with its action, and the rows match the file that 
   const lines = readFileSync((await dl.path())!, "utf8").trim().split(/\r?\n/);
   expect(lines[0]).toBe("id,time,amount,currency,score,fraud_label,recommended_action,raised_by_rule,review_result");
   expect(lines).toHaveLength(61);
-  expect(lines[1]).toMatch(/^p0,2026-11-02T08:00:00\.000Z,100,EUR,0\.92,1,(approve|review|block),/);
+  expect(lines[1]).toMatch(/^p0,2026-11-02T08:00:00\.000Z,100,INR,0\.92,1,(approve|review|block),/);
   const actions = new Set(lines.slice(1).map((l) => l.split(",")[6]));
   expect([...actions].every((a) => ["approve", "review", "block"].includes(a))).toBe(true);
   // the five fraud payments scored 0.92 are the ones the policy acts on
