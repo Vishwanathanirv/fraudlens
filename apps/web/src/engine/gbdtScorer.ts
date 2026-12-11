@@ -37,10 +37,16 @@ export type ModelStats = {
 
 let pending: Promise<BrowserModel> | null = null;
 export function loadModel(): Promise<BrowserModel> {
-  pending ??= fetch("/models/gbdt_v1.json").then((r) => {
-    if (!r.ok) throw new Error(`The model didn't load (HTTP ${r.status}).`);
-    return r.json() as Promise<BrowserModel>;
-  });
+  // A failed load is forgotten, so the next visit to a section tries again instead of failing until reload.
+  pending ??= fetch("/models/gbdt_v1.json")
+    .then((r) => {
+      if (!r.ok) throw new Error(`The model didn't load (HTTP ${r.status}).`);
+      return r.json() as Promise<BrowserModel>;
+    })
+    .catch((e: Error) => {
+      pending = null;
+      throw e;
+    });
   return pending;
 }
 

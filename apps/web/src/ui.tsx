@@ -1,6 +1,21 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { moneyFormat } from "./engine/money";
 
+/** True once the element is within a screen or so of the viewport, and from then on. Heavy sections wait for it. */
+export function useNear<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (near) return;
+    if (!el || typeof IntersectionObserver === "undefined") return setNear(true);
+    const io = new IntersectionObserver(([hit]) => hit.isIntersecting && setNear(true), { rootMargin: "600px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [near]);
+  return [ref, near] as const;
+}
+
 /** Amounts are recorded in the data's currency and shown in the chosen one: `k` converts. */
 export type Money = { view: string; k: number; fmt: (v: number, digits?: number) => string };
 export const MoneyCtx = createContext<Money>({ view: "EUR", k: 1, fmt: moneyFormat("EUR") });

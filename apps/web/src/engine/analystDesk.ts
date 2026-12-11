@@ -5,6 +5,7 @@
  */
 import { calibrate } from "@fraudlens/core";
 import { buildLedger, evaluate, type Cuts, type Outcome4, type RouterCosts } from "./evPolicyOptimizer";
+import { applyRules, ruleSignals, type RuleSignals } from "./decisionRules";
 import { partialMargin, score, type BrowserModel, type Scored, type Zone } from "./gbdtScorer";
 import type { StreamEvent } from "./stream";
 
@@ -27,7 +28,7 @@ function quantile(scores: number[], alpha: number): number {
  * Class-conditional, because fraud is rare and one pooled quantile would be set almost entirely by
  * genuine payments. Nonconformity of a label is one minus the probability the model gave it.
  */
-export function calibrateConformal(rows: { p: number; fraud: 0 | 1 }[], alpha: number): Conformal {
+export function calibrateConformal(rows: readonly { p: number; fraud: 0 | 1 }[], alpha: number): Conformal {
   const f = rows.filter((r) => r.fraud).map((r) => 1 - r.p);
   const g = rows.filter((r) => !r.fraud).map((r) => r.p);
   return { alpha, qFraud: quantile(f, alpha), qGenuine: quantile(g, alpha), nFraud: f.length, nGenuine: g.length };
@@ -40,7 +41,7 @@ export function predictionSet(c: Conformal, p: number): Verdict {
 }
 
 /** Share of each true class whose prediction set contains the truth, and how often the model was sure. */
-export function coverage(c: Conformal, rows: { p: number; fraud: 0 | 1 }[]) {
+export function coverage(c: Conformal, rows: readonly { p: number; fraud: 0 | 1 }[]) {
   let f = 0;
   let nf = 0;
   let g = 0;
@@ -132,6 +133,7 @@ export function counterfactuals(m: BrowserModel, x: ArrayLike<number>, amount: n
     const ref = m.reference[feature];
     if (!ref) return;
     const edges = ref.edges;
+    if (edges.length < 2) return;
     const cands = new Set<number>([edges[0] - 1, ...edges, edges[edges.length - 1] + 1]);
     for (let j = 1; j < edges.length; j++) cands.add((edges[j - 1] + edges[j]) / 2);
     const span = Math.max(1e-9, edges[edges.length - 1] - edges[0]);
@@ -163,6 +165,8 @@ export type FlightRecord = {
   p: number;
   zone: Zone;
   rule?: string;
+  /** What the adjusting rules read, so a rule's effect replays too. */
+  signals: RuleSignals;
 };
 
 export function record(m: BrowserModel, e: StreamEvent): FlightRecord {
@@ -178,6 +182,7 @@ export function record(m: BrowserModel, e: StreamEvent): FlightRecord {
     p: e.res.p,
     zone: e.res.zone,
     rule: e.rule,
+    signals: ruleSignals(e.signals),
   };
 }
 
@@ -185,11 +190,7 @@ export type Replay = { same: boolean; why: string; now: Scored };
 
 /** Re-runs a recorded decision from its recorded inputs and says whether it comes out the same. */
 export function replay(m: BrowserModel, r: FlightRecord): Replay {
-  let now = score(m, r.x, r.amount);
-  if (r.rule && now.zone === "approve") {
-    now = score(m, r.x, r.amount, false);
-    now = { ...now, zone: now.zone === "approve" ? "review" : now.zone };
-  }
+  const now = applyRules(m, r.x, r.amount, score(m, r.x, r.amount), r.signals).res;
   if (m.version !== r.model.version || m.gbdt.trees.length !== r.model.trees) return { same: false, why: "The model has changed since this was recorded.", now };
   if (Math.abs(now.margin - r.margin) > 1e-9) return { same: false, why: `The score moved from ${r.margin.toFixed(6)} to ${now.margin.toFixed(6)}.`, now };
   if (now.zone !== r.zone) return { same: false, why: `The decision moved from ${r.zone} to ${now.zone}.`, now };

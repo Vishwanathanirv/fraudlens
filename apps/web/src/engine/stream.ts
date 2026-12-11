@@ -5,7 +5,8 @@
  */
 import { FeatureStore, PaymentSimulator, RingDetector, Rng, toVector, type FeatureName, type LabeledTransaction, type Ring } from "@fraudlens/core";
 import { explain, score, type BrowserModel, type Explanation, type Scored } from "./gbdtScorer";
-import { REPORTING_CAP, SlidingWindowStore, type Signals } from "./slidingWindowStore";
+import { SlidingWindowStore, type Signals } from "./slidingWindowStore";
+import { applyRules } from "./decisionRules";
 import { makeAttack, type AttackKind } from "./chaosAttackInjector";
 
 export type StreamEvent = {
@@ -41,9 +42,6 @@ export type Stream = {
 };
 
 const DAY = 86_400_000;
-
-/** A merchant sale: this many other cards in ten minutes, at this many times the merchant's own pace. */
-export const SALE = { cards: 25, burst: 8, hourly: 1 } as const;
 
 export function buildStream(model: BrowserModel, opts: { seed?: number; customers?: number; warmDays?: number; liveDays?: number; releaseSales?: boolean } = {}): Stream {
   const { seed = 2026, customers = 1500, warmDays = 8, liveDays = 1, releaseSales = true } = opts;
@@ -84,21 +82,9 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
       const signals = windows.signals(asEvent(tx));
       const features = store.compute(tx);
       const x = toVector(features);
-      let res = score(model, x, tx.amount);
+      const { res, rule } = applyRules(model, x, tx.amount, score(model, x, tx.amount), signals, releaseSales);
       const event: StreamEvent = { seq: at, tx, x, features, signals, res };
-      // Sale release: a review during a genuine surge at one merchant, with nothing else unusual about the card, is let through.
-      if (releaseSales && res.zone === "review" && signals.merchantCards10m >= SALE.cards && signals.merchantBurst >= SALE.burst && signals.n7d > 0 && signals.n1h <= SALE.hourly && signals.cardDevices7d === 1 && signals.deviceOtherCards24h === 0 && (signals.speedKmh === null || signals.speedKmh < 300)) {
-        res = { ...res, zone: "approve" };
-        event.res = res;
-        event.rule = `Sale at this merchant: ${signals.merchantCards10m} other cards in 10 minutes, and this card is known, on its usual device, with no other activity`;
-      }
-      // Structuring watch: three or more payments just under the reporting cap from one device or merchant in a day.
-      if (signals.nearCap24h >= 3 && res.zone === "approve") {
-        res = score(model, x, tx.amount, false);
-        res = { ...res, zone: res.zone === "approve" ? "review" : res.zone };
-        event.res = res;
-        event.rule = `${signals.nearCap24h} payments just under ${REPORTING_CAP.toLocaleString("en-IN")} from one device or merchant in a day`;
-      }
+      if (rule) event.rule = rule;
       if (res.zone !== "approve" || event.rule) event.why = explain(model, x, tx);
       store.update(tx);
       windows.record(asEvent(tx));
@@ -140,8 +126,15 @@ export function clock(ts: number): string {
  * A scored history for pricing policies: days of simulated payments the model never trained on
  * (a different seed), each with its full-model calibrated risk, amount and true label.
  */
-export function buildLedgerRows(model: BrowserModel, opts: { seed?: number; customers?: number; warmDays?: number; days?: number } = {}): { p: number; amount: number; fraud: 0 | 1 }[] {
+type LedgerRow = { p: number; amount: number; fraud: 0 | 1 };
+const ledgerCache = new Map<string, LedgerRow[]>();
+
+/** The same history is asked for by Router, Desk and the tests; it is built once per model and settings, and the rows are read-only. */
+export function buildLedgerRows(model: BrowserModel, opts: { seed?: number; customers?: number; warmDays?: number; days?: number } = {}): readonly LedgerRow[] {
   const { seed = 7, customers = 2500, warmDays = 7, days = 4 } = opts;
+  const key = `${model.version}|${model.gbdt.trees.length}|${seed}|${customers}|${warmDays}|${days}`;
+  const hit = ledgerCache.get(key);
+  if (hit) return hit;
   const start = Date.UTC(2026, 8, 1);
   const sim = new PaymentSimulator({ seed, customers });
   const all = sim.generate(warmDays + days, start).sort((a, b) => a.ts - b.ts);
@@ -157,5 +150,6 @@ export function buildLedgerRows(model: BrowserModel, opts: { seed?: number; cust
     rows.push({ p: score(model, x, t.amount, false).p, amount: t.amount, fraud: t.isFraud ? 1 : 0 });
     store.update(t);
   }
+  ledgerCache.set(key, rows);
   return rows;
 }

@@ -21,7 +21,7 @@ export type Ledger = {
   genuineAmount: Float64Array;
 };
 
-export function buildLedger(rows: Row[]): Ledger {
+export function buildLedger(rows: readonly Row[]): Ledger {
   const s = [...rows].sort((a, b) => a.p - b.p);
   const n = s.length;
   const L: Ledger = { n, p: new Float64Array(n), count: new Float64Array(n + 1), fraudCount: new Float64Array(n + 1), fraudAmount: new Float64Array(n + 1), genuineAmount: new Float64Array(n + 1) };
@@ -144,7 +144,9 @@ function cutAt(L: Ledger, i: number): number {
 
 /**
  * The most profitable cutoffs that keep chargebacks at or under `maxBps` and genuine approval at
- * or over `minApproval`. When nothing qualifies, the closest policy: the fewest chargebacks.
+ * or over `minApproval`. When nothing qualifies, the policy with the fewest chargebacks among those that
+ * still meet the approval floor, so the fallback never turns away customers to look safe (blocking
+ * everything completes nothing and would otherwise read as zero chargebacks).
  * Also returns the Pareto frontier of profit against chargeback rate over every policy tried.
  */
 export function optimise(L: Ledger, c: RouterCosts, limits: Limits4, steps = 110): Optimum {
@@ -159,7 +161,10 @@ export function optimise(L: Ledger, c: RouterCosts, limits: Limits4, steps = 110
         const o = evaluateAt(L, cand[x], cand[y], cand[z], c);
         tried++;
         if (o.approval >= limits.minApproval) pts.push({ bps: o.chargebackBps, profit: o.profit, at: [cand[x], cand[y], cand[z]] });
-        if (!fewest || o.chargebackBps < fewest.o.chargebackBps || (o.chargebackBps === fewest.o.chargebackBps && o.profit > fewest.o.profit)) fewest = { o, at: [cand[x], cand[y], cand[z]] };
+        const ok = o.approval >= limits.minApproval;
+        const fOk = fewest !== null && fewest.o.approval >= limits.minApproval;
+        const better = !fewest || (ok && !fOk) || (ok === fOk && (ok ? o.chargebackBps < fewest.o.chargebackBps || (o.chargebackBps === fewest.o.chargebackBps && o.profit > fewest.o.profit) : o.approval > fewest.o.approval));
+        if (better) fewest = { o, at: [cand[x], cand[y], cand[z]] };
         if (o.chargebackBps <= limits.maxBps && o.approval >= limits.minApproval && (!best || o.profit > best.o.profit)) best = { o, at: [cand[x], cand[y], cand[z]] };
       }
     }

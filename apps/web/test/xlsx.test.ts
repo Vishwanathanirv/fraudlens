@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildDataset, guessMapping } from "../src/engine/mapping";
 import { serialToText, xlsxToTable } from "../src/engine/xlsx";
-import { base, book, sheet, zip } from "./xlsxFixture";
+import { NS, base, book, sheet, zip } from "./xlsxFixture";
 
 describe("reading an .xlsx", () => {
   it("reads the first visible sheet, shared and inline strings, gaps, booleans and entities", async () => {
@@ -60,5 +60,65 @@ describe("reading an .xlsx", () => {
     expect(serialToText(59, false)).toBe("1900-02-28");
     expect(serialToText(61, false)).toBe("1900-03-01");
     expect(serialToText(44927.75, false)).toBe("2023-01-01 18:00:00");
+  });
+});
+
+describe("hostile and odd files", () => {
+  const withSheet = (rows: string, extra: Record<string, string> = {}) => zip({ ...base, "xl/workbook.xml": book('<sheet name="P" sheetId="1" r:id="rId2"/>'), "xl/worksheets/sheet2.xml": sheet(rows), ...extra });
+
+  it("rejects thousands of unclosed tags at once instead of scanning to the end for each", async () => {
+    const bomb = '<row r="1"><c r="A1"><v>1</v></c>'.repeat(60_000);
+    const t0 = performance.now();
+    await expect(xlsxToTable(withSheet(bomb))).rejects.toThrow(/valid \.xlsx/);
+    expect(performance.now() - t0).toBeLessThan(1500);
+    const cells = `<row r="1">${'<c r="A1" t="inlineStr"><is><t>x'.repeat(40_000)}</row>`;
+    const t1 = performance.now();
+    await expect(xlsxToTable(withSheet(cells))).rejects.toThrow(/valid \.xlsx/);
+    expect(performance.now() - t1).toBeLessThan(1500);
+  });
+  it("refuses a column beyond XFD instead of allocating billions of cells", async () => {
+    await expect(xlsxToTable(withSheet('<row r="1"><c r="ZZZZZZZZ1"><v>1</v></c></row>'))).rejects.toThrow(/beyond column XFD/);
+    await expect(xlsxToTable(withSheet('<row r="1"><c r="XFE1"><v>1</v></c></row>'))).rejects.toThrow(/beyond column XFD/);
+  });
+  it("reads a cell in the last allowed column without padding every row to that width", async () => {
+    const t = await xlsxToTable(withSheet('<row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c></row><row r="2"><c r="A2"><v>1</v></c></row>'));
+    expect(t.header).toEqual(["a"]);
+    expect(t.rows).toEqual([["1"]]);
+  });
+  it("refuses a part that claims to unpack to a bomb, and a truncated file", async () => {
+    const b = new Uint8Array(zip(base));
+    const v = new DataView(b.buffer);
+    for (let i = 0; i + 28 < b.length; i++) if (v.getUint32(i, true) === 0x02014b50) v.setUint32(i + 24, 0x7fffffff, true);
+    await expect(xlsxToTable(b.buffer)).rejects.toThrow(/too large once unpacked/);
+    const cut = zip(base).slice(0, 120);
+    await expect(xlsxToTable(cut)).rejects.toThrow(/valid \.xlsx|isn't an \.xlsx/);
+    const zip64 = new Uint8Array(zip(base));
+    const dv = new DataView(zip64.buffer);
+    for (let i = 0; i + 46 < zip64.length; i++) if (dv.getUint32(i, true) === 0x02014b50) dv.setUint32(i + 42, 0xffffffff, true);
+    await expect(xlsxToTable(zip64.buffer)).rejects.toThrow(/zip64/);
+  });
+  it("reads single-quoted attributes and a <v> with attributes", async () => {
+    const t = await xlsxToTable(
+      withSheet(
+        "<row r='1'><c r='A1' t='s'><v>0</v></c><c r='B1' t='inlineStr'><is><t>b</t></is></c></row><row r='2'><c r='A2'><v xml:space=\"preserve\">5</v></c><c r='B2' t='s'><v>1</v></c></row>",
+      ),
+    );
+    expect(t.header).toEqual(["Time", "b"]);
+    expect(t.rows).toEqual([["5", "Amount"]]);
+  });
+  it("does not turn an elapsed-time format into a date", async () => {
+    const st = `<styleSheet ${NS}><numFmts count="1"><numFmt numFmtId="165" formatCode="[h]:mm:ss"/></numFmts><cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="165"/></cellXfs></styleSheet>`;
+    const t = await xlsxToTable(withSheet('<row r="1"><c r="A1" t="inlineStr"><is><t>d</t></is></c></row><row r="2"><c r="A2" s="1"><v>1.5</v></c></row>', { "xl/styles.xml": st }));
+    expect(t.rows[0][0]).toBe("1.5");
+  });
+  it("keeps data to the right of the header and names its column", async () => {
+    const t = await xlsxToTable(withSheet('<row r="1"><c r="A1" t="inlineStr"><is><t>a</t></is></c></row><row r="2"><c r="A2"><v>1</v></c><c r="C2"><v>3</v></c></row>'));
+    expect(t.header).toEqual(["a", "", "Column 3"]);
+    expect(t.rows).toEqual([["1", "", "3"]]);
+  });
+  it("is not fooled by a tag whose name merely starts the same", async () => {
+    const st = `<styleSheet ${NS}><cellXfs count="1"><xf numFmtId="14"/></cellXfs><cellStyleXfs count="1"><xf numFmtId="0"/></cellStyleXfs></styleSheet>`;
+    const t = await xlsxToTable(withSheet('<row r="1"><c r="A1" t="inlineStr"><is><t>d</t></is></c></row><row r="2"><c r="A2" s="0"><v>46023</v></c></row>', { "xl/styles.xml": st }));
+    expect(t.rows[0][0]).toBe("2026-01-01");
   });
 });

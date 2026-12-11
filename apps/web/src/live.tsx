@@ -5,7 +5,7 @@ import type { Ring } from "@fraudlens/core";
 import { buildStream, clock, type Stream, type StreamEvent } from "./engine/stream";
 import { AttackReport, ChaosBar, Evasions, Incidents } from "./chaos";
 import { DriftGauges } from "./rigor";
-import { Inline, MoneyCtx, pct, useMoney, type Money } from "./ui";
+import { Inline, MoneyCtx, pct, useMoney, useNear, type Money } from "./ui";
 
 const KEEP = 1500;
 const ZONE: Record<StreamEvent["res"]["zone"], [string, string]> = {
@@ -33,7 +33,9 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
   const [injected, setInjected] = useState<string | null>(null);
   const [, bump] = useState(0);
 
+  const [wait, near] = useNear<HTMLDivElement>();
   useEffect(() => {
+    if (!near) return;
     let alive = true;
     loadModel()
       .then((m) => {
@@ -60,7 +62,7 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
     return () => {
       alive = false;
     };
-  }, []);
+  }, [near]);
 
   useEffect(() => {
     if (!running || !stream) return;
@@ -88,7 +90,12 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
   const money = useMemo<Money>(() => ({ view, k, fmt: moneyFormat(view) }), [view, k]);
 
   if (error) return <p className="text-lost">{error}</p>;
-  if (!model || !stream) return <p className="text-smoke">Loading the model and a week of card history.</p>;
+  if (!model || !stream)
+    return (
+      <div ref={wait}>
+        <p className="text-smoke">{near ? "Loading the model and a week of card history." : "Loads when it scrolls into view."}</p>
+      </div>
+    );
   const s = model.stats;
   return (
     <MoneyCtx.Provider value={money}>

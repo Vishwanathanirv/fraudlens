@@ -15,10 +15,15 @@ type Audit = {
 
 let pending: Promise<Audit> | null = null;
 const loadAudit = () =>
-  (pending ??= fetch("/models/audit_v1.json").then((r) => {
-    if (!r.ok) throw new Error(`The audit didn't load (HTTP ${r.status}).`);
-    return r.json() as Promise<Audit>;
-  }));
+  (pending ??= fetch("/models/audit_v1.json")
+    .then((r) => {
+      if (!r.ok) throw new Error(`The audit didn't load (HTTP ${r.status}).`);
+      return r.json() as Promise<Audit>;
+    })
+    .catch((e: Error) => {
+      pending = null;
+      throw e;
+    }));
 
 /** The same trees judged under different rules about what the past is allowed to show. */
 export function RigorModule() {

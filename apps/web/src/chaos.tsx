@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useDeferredValue, useMemo, useState } from "react";
 import { ATTACKS, attackOf, type AttackKind } from "./engine/chaosAttackInjector";
 import { fuzz, type FuzzResult } from "./engine/chaosFuzzer";
 import type { BrowserModel } from "./engine/gbdtScorer";
@@ -97,7 +97,9 @@ export function AttackReport({ events }: { events: StreamEvent[] }) {
 /** Flagged payments grouped by what the model blamed, so one campaign reads as one incident. */
 export function Incidents({ events, model }: { events: StreamEvent[]; model: BrowserModel }) {
   const m = useMoney();
-  const list = useMemo(() => incidents(events, model).slice(0, 3), [events, model]);
+  // Clustering is the heaviest thing on the page: let the table keep up first.
+  const settled = useDeferredValue(events);
+  const list = useMemo(() => incidents(settled, model).slice(0, 3), [settled, model]);
   if (!list.length) return null;
   return (
     <div className="mt-10">

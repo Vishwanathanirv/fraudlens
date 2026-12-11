@@ -21,6 +21,7 @@ import { Import } from "./import";
 import { LiveModule } from "./live";
 import { RouterModule } from "./router";
 import { RigorModule } from "./rigor";
+import { loadModel } from "./engine/gbdtScorer";
 import { DeskModule } from "./desk";
 import { DEFAULT_LIMITS4, DEFAULT_ROUTER_COSTS, type RouteSettings } from "./engine/evPolicyOptimizer";
 import { Amount, Choice, Count, Inline, MoneyCtx, pct, Section, Stat, useMoney, type Money } from "./ui";
@@ -780,6 +781,9 @@ function App() {
     </MoneyCtx.Provider>
   );
 }
+
+// The model is small. Fetching it now means a section that waits to scroll into view never makes a request after a file is opened.
+void loadModel().catch(() => undefined);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

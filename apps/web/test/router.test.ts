@@ -145,3 +145,26 @@ describe("the optimiser", () => {
     }
   });
 });
+
+describe("when the limits cannot be met", () => {
+  const rows = Array.from({ length: 400 }, (_, i) => ({ p: (i + 1) / 401, amount: 100 + i, fraud: (i % 40 === 0 ? 1 : 0) as 0 | 1 }));
+  const L = buildLedger(rows);
+  it("keeps the approval floor instead of blocking everyone to look safe", () => {
+    const o = optimise(L, DEFAULT_ROUTER_COSTS, { maxBps: 0, minApproval: 0.9 });
+    expect(o.feasible).toBe(false);
+    expect(o.outcome.approval).toBeGreaterThanOrEqual(0.9);
+    expect(o.outcome.zones.block.payments).toBeLessThan(L.n);
+  });
+  it("falls back to the highest approval when even the floor is unreachable", () => {
+    const o = optimise(L, DEFAULT_ROUTER_COSTS, { maxBps: 0, minApproval: 1.5 });
+    expect(o.feasible).toBe(false);
+    expect(o.outcome.approval).toBeCloseTo(1, 9);
+  });
+  it("reports exactly the policy its cutoffs reproduce", () => {
+    const o = optimise(L, DEFAULT_ROUTER_COSTS, { maxBps: 200, minApproval: 0.9 });
+    const again = evaluate(L, o.cuts, DEFAULT_ROUTER_COSTS);
+    expect(again.profit).toBeCloseTo(o.outcome.profit, 6);
+    expect(again.approval).toBeCloseTo(o.outcome.approval, 12);
+    expect(o.feasible).toBe(o.outcome.chargebackBps <= 200 && o.outcome.approval >= 0.9);
+  });
+});

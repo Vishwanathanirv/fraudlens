@@ -153,6 +153,7 @@ export function DeskModule({ rates, view, route }: { rates: Rates | null; view: 
             </tbody>
           </table>
           <p className="mt-4 text-[13px] text-smoke">
+            {built.conformal.qFraud === Infinity && <span className="text-declined">Too few fraud cases to calibrate: every payment is called unsure. </span>}
             Conformal, 90%: calibrated on one simulated history, checked on another. It covered {pct(built.cov.fraud)} of the fraud ({built.cov.fraudRows.toLocaleString("en")} payments) and {pct(built.cov.genuine)} of the genuine, and was sure about {pct(built.cov.sure, 0)} of all payments.
           </p>
         </div>

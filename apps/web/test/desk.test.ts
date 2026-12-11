@@ -80,6 +80,17 @@ describe("flight recorder", () => {
       expect(r.same, `${e.tx.id}: ${r.why}`).toBe(true);
     }
   });
+  it("replays a payment the sale rule let through, and says so if its signals are altered", () => {
+    const { evs } = day(["flash_sale"]);
+    const released = evs.filter((e) => e.rule?.startsWith("Sale at this merchant"));
+    expect(released.length).toBeGreaterThan(0);
+    for (const e of released) {
+      const rec = record(model, e);
+      expect(replay(model, rec).same, e.tx.id).toBe(true);
+      // Without the surge the same payment would have stayed in review.
+      expect(replay(model, { ...rec, signals: { ...rec.signals, merchantCards10m: 0 } }).same).toBe(false);
+    }
+  });
   it("says so when the record or the model has been altered", () => {
     const { evs } = day();
     const e = evs.find((x) => x.res.stage === "full")!;

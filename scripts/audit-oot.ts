@@ -1,7 +1,9 @@
 /**
  * Does the headline number survive honest evaluation? Trains the same gradient-boosted trees under
- * different evaluation protocols on one simulated 90-day history and tests them on the same
- * later days, so the only thing that changes is how the model was allowed to see the past.
+ * different evaluation protocols on one simulated 90-day history. The four out-of-time protocols are
+ * scored on the same later days (70 to 90), so between them the only thing that changes is how the
+ * model was allowed to see the past; the random split is scored on a random 15% of all days, as a
+ * notebook would, and is the one row that is not on the same payments.
  *
  *   random split          rows shuffled; a typical notebook number
  *   out-of-time, oracle   train on the past with every label final (not possible in production)

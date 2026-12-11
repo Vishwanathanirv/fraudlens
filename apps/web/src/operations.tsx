@@ -217,6 +217,7 @@ function DisputesJoin({ d, onJoin }: { d: Dataset; onJoin: (next: Dataset, note:
   const open = async (file: File) => {
     setError(null);
     if (/\.(xls|numbers)$/i.test(file.name)) return setError("Save the sheet as .xlsx or CSV first.");
+    if (file.size > 300 * 1024 * 1024) return setError("Over 300 MB. Export fewer days or fewer columns.");
     try {
       setBusy(true);
       // Parsed here, not in a worker: loading a worker script now would be a network request after your file opened.

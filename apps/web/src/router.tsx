@@ -3,7 +3,7 @@ import { DEFAULT_LIMITS4, DEFAULT_ROUTER_COSTS, approveAll, buildLedger, evaluat
 import { loadModel, type BrowserModel } from "./engine/gbdtScorer";
 import { moneyFormat, niceStep, rateBetween, type Rates } from "./engine/money";
 import { buildLedgerRows } from "./engine/stream";
-import { Inline, MoneyCtx, pct, useMoney, type Money } from "./ui";
+import { Inline, MoneyCtx, pct, useMoney, useNear, type Money } from "./ui";
 
 const bpText = (bp: number) => `${(bp / 100).toFixed(2)}%`;
 const per10k = (v: number) => (v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString("en"));
@@ -19,7 +19,9 @@ export function RouterModule({ rates, view, route, setRoute }: { rates: Rates | 
   const k = rateBetween(rates, "INR", view);
   const money = useMemo<Money>(() => ({ view, k, fmt: moneyFormat(view) }), [view, k]);
 
+  const [wait, near] = useNear<HTMLDivElement>();
   useEffect(() => {
+    if (!near) return;
     let alive = true;
     loadModel()
       .then((model) => {
@@ -33,7 +35,7 @@ export function RouterModule({ rates, view, route, setRoute }: { rates: Rates | 
     return () => {
       alive = false;
     };
-  }, []);
+  }, [near]);
 
   const costs = route?.costs ?? DEFAULT_ROUTER_COSTS;
   const limits = useMemo(() => ({ maxBps: route?.maxBps ?? DEFAULT_LIMITS4.maxBps, minApproval: route?.minApproval ?? DEFAULT_LIMITS4.minApproval }), [route?.maxBps, route?.minApproval]);
@@ -55,7 +57,12 @@ export function RouterModule({ rates, view, route, setRoute }: { rates: Rates | 
   const model = useMemo(() => (built ? evaluate(built.L, { t1: built.model.thresholds.review, t2: built.model.thresholds.review, t3: built.model.thresholds.block }, costs) : null), [built, costs]);
 
   if (error) return <p className="text-lost">{error}</p>;
-  if (!built || !cuts || !o || !base || !model) return <p className="text-smoke">Pricing four days of payments.</p>;
+  if (!built || !cuts || !o || !base || !model)
+    return (
+      <div ref={wait}>
+        <p className="text-smoke">{near ? "Pricing four days of payments." : "Prices four days of payments when it scrolls into view."}</p>
+      </div>
+    );
 
   const set = (patch: Partial<RouteSettings>) => setRoute({ t1: toBp(cuts.t1), t2: toBp(cuts.t2), t3: toBp(cuts.t3), maxBps: limits.maxBps, minApproval: limits.minApproval, costs, ...patch });
   const setCut = (which: "t1" | "t2" | "t3", bp: number) => {
