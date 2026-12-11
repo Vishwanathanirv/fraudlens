@@ -2,6 +2,7 @@ import { useDeferredValue, useMemo, useState } from "react";
 import { ATTACKS, attackOf, type AttackKind } from "./engine/chaosAttackInjector";
 import { fuzz, type FuzzResult } from "./engine/chaosFuzzer";
 import type { BrowserModel } from "./engine/gbdtScorer";
+import { mine, verdict, type Evaluation, type Mined, type MinedRule } from "./engine/ruleMiner";
 import { incidents } from "./engine/shapClusterer";
 import type { Stream, StreamEvent } from "./engine/stream";
 import { pct, useMoney } from "./ui";
@@ -95,18 +96,28 @@ export function AttackReport({ events }: { events: StreamEvent[] }) {
 }
 
 /** Flagged payments grouped by what the model blamed, so one campaign reads as one incident. */
-export function Incidents({ events, model }: { events: StreamEvent[]; model: BrowserModel }) {
+export function Incidents({ events, model, stream }: { events: StreamEvent[]; model: BrowserModel; stream: Stream | null }) {
   const m = useMoney();
   // Clustering is the heaviest thing on the page: let the table keep up first.
   const settled = useDeferredValue(events);
   const list = useMemo(() => incidents(settled, model).slice(0, 3), [settled, model]);
+  // What was mined for each incident, and which of those rules the stream is now applying.
+  const [mined, setMined] = useState<Record<string, Mined>>({});
+  const [applied, setApplied] = useState<Record<string, MinedRule>>({});
+  const toggle = (key: string, rule: MinedRule | null) => {
+    const next = { ...applied };
+    if (rule) next[key] = rule;
+    else delete next[key];
+    setApplied(next);
+    stream?.setMined(Object.values(next));
+  };
   if (!list.length) return null;
   return (
     <div className="mt-10">
       <p className="eyebrow">Incidents, by what the model blamed</p>
       <ul className="mt-3 space-y-3 text-[14px]">
         {list.map((i) => (
-          <li key={`${i.first}-${i.size}`}>
+          <li key={i.ids[0]}>
             <span className="figure text-ash">
               {i.size} payments · {m.fmt(i.money * m.k)} · {i.blocked} blocked · {i.devices} {i.devices === 1 ? "device" : "devices"}
             </span>
@@ -114,9 +125,84 @@ export function Incidents({ events, model }: { events: StreamEvent[]; model: Bro
             <span className="text-ash">
               {i.drivers.map((d) => d.label.toLowerCase()).join(" and ")}, mostly {i.category.replace("_", " ")}
             </span>
+            <MineRule
+              mined={mined[i.ids[0]]}
+              applied={!!applied[i.ids[0]]}
+              onMine={() => setMined((x) => ({ ...x, [i.ids[0]]: mine(settled, new Set(i.ids), model.features, model.labels) }))}
+              onApply={(on) => toggle(i.ids[0], on ? (mined[i.ids[0]]?.rule ?? null) : null)}
+              canApply={!!stream}
+            />
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+const cells = (e: Evaluation): string[] => [e.matched, e.fraud, e.genuine, e.addedFraud, e.addedGenuine].map((v) => v.toLocaleString("en"));
+
+/** A rule read off an incident, how it did on payments it was not built from, and a switch to apply it to the stream. */
+function MineRule({ mined, applied, onMine, onApply, canApply }: { mined: Mined | undefined; applied: boolean; onMine: () => void; onApply: (on: boolean) => void; canApply: boolean }) {
+  return (
+    <div className="mt-2">
+      {!mined && (
+        <button className="link" onClick={onMine}>
+          Mine a rule from this incident
+        </button>
+      )}
+      {mined && !mined.rule && <p className="text-[13px] text-smoke">{mined.reason}</p>}
+      {mined?.rule && (
+        <div className="max-w-2xl">
+          <p className="figure text-bone">{mined.rule.text}</p>
+          <div className="mt-3 overflow-x-auto">
+          <table className="w-full min-w-[26rem] text-[13px]">
+            <thead>
+              <tr className="eyebrow text-left">
+                <th className="pb-2 font-normal"> </th>
+                <th className="pb-2 text-right font-normal">Matched</th>
+                <th className="pb-2 text-right font-normal">Fraud</th>
+                <th className="pb-2 text-right font-normal">Genuine</th>
+                <th className="pb-2 text-right font-normal">Fraud added</th>
+                <th className="pb-2 text-right font-normal">Genuine added</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr className="border-t border-rule-soft text-ash">
+                <td className="py-2">Built on {mined.trainSize.toLocaleString("en")}</td>
+                {cells(mined.train).map((c, k) => (
+                  <td key={k} className="figure py-2 text-right">
+                    {c}
+                  </td>
+                ))}
+              </tr>
+              {mined.test && (
+                <tr className="border-t border-rule-soft text-bone">
+                  <td className="py-2">Tried on {mined.test.payments.toLocaleString("en")} held back</td>
+                  {cells(mined.test).map((c, k) => (
+                    <td key={k} className="figure py-2 text-right">
+                      {c}
+                    </td>
+                  ))}
+                </tr>
+              )}
+            </tbody>
+          </table>
+          </div>
+          <p className="mt-2 text-[13px] text-smoke">
+            {mined.test ? "Two of every five payments were held back, so the second row is payments the rule was not built from. It shows the rule describes this incident, not that the pattern will return. " : "Too few payments to hold some back, so this is how it fits the ones it was built from. "}
+            Added means the model had approved it. Fraud is the simulator's own label.
+          </p>
+          {verdict(mined) && <p className="mt-2 text-[14px] text-ash">{verdict(mined)}</p>}
+          {canApply && (
+            <p className="mt-2 text-[14px]">
+              <button className="link" onClick={() => onApply(!applied)} aria-pressed={applied}>
+                {applied ? "Stop applying it to this stream" : "Apply it to this stream"}
+              </button>
+              <span className="ml-3 text-[13px] text-smoke">{applied ? "New payments that match and were approved now go to review." : "From then on, a matching payment the model approves goes to review. It never lets one through."}</span>
+            </p>
+          )}
+        </div>
+      )}
     </div>
   );
 }

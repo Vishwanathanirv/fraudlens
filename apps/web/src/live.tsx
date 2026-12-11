@@ -203,7 +203,7 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
 
       <div className="max-w-3xl">
         <AttackReport events={events} />
-        <Incidents events={events} model={model} />
+        <Incidents events={events} model={model} stream={stream} />
         <DriftGauges events={events} model={model} historyDays={8} />
       </div>
 

@@ -7,6 +7,7 @@ import { FeatureStore, PaymentSimulator, RingDetector, Rng, toVector, type Featu
 import { explain, score, type BrowserModel, type Explanation, type Scored } from "./gbdtScorer";
 import { SlidingWindowStore, type Signals } from "./slidingWindowStore";
 import { applyRules } from "./decisionRules";
+import { matches, type MinedRule } from "./ruleMiner";
 import { makeAttack, type AttackKind } from "./chaosAttackInjector";
 
 export type StreamEvent = {
@@ -32,6 +33,8 @@ export type Stream = {
   explainEvent(e: StreamEvent): Explanation;
   /** Puts an attack into the stream from just after the current moment; returns what was added. */
   inject(kind: AttackKind): { serial: number; kind: AttackKind; count: number };
+  /** Rules mined from incidents, applied to payments from now on: a match the model approved goes to review. */
+  setMined(rules: MinedRule[]): void;
   /** Scores a hypothetical payment against the current state, recording nothing. */
   probe(tx: LabeledTransaction): Scored;
   /** Card and device rings active in the last six hours, riskiest first. */
@@ -69,6 +72,7 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
   let at = 0;
   let dupes = 0;
   const explainEvent = (e: StreamEvent) => e.why ?? explain(model, e.x, e.tx);
+  let mined: MinedRule[] = [];
   return {
     next() {
       const tx = live[at];
@@ -82,7 +86,17 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
       const signals = windows.signals(asEvent(tx));
       const features = store.compute(tx);
       const x = toVector(features);
-      const { res, rule } = applyRules(model, x, tx.amount, score(model, x, tx.amount), signals, releaseSales);
+      const applied = applyRules(model, x, tx.amount, score(model, x, tx.amount), signals, releaseSales);
+      let res = applied.res;
+      let rule = applied.rule;
+      // A mined rule only ever adds a review: it never lets anything through and never overrides a block.
+      if (mined.length && res.zone === "approve") {
+        const m = mined.find((r) => matches(r, x));
+        if (m) {
+          res = { ...res, zone: "review" };
+          rule = `Mined rule: ${m.text}`;
+        }
+      }
       const event: StreamEvent = { seq: at, tx, x, features, signals, res };
       if (rule) event.rule = rule;
       if (res.zone !== "approve" || event.rule) event.why = explain(model, x, tx);
@@ -100,6 +114,9 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
       return { event, duplicate: true };
     },
     explainEvent,
+    setMined(rules) {
+      mined = rules.map((r) => ({ conds: r.conds.map((c) => ({ ...c })), text: r.text }));
+    },
     inject(kind) {
       const now = (live[Math.max(0, at - 1)] ?? live[0]).ts + 5_000;
       const batch = makeAttack(kind, world, now, ++serial);
