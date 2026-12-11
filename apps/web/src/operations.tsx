@@ -13,6 +13,7 @@ import { HORIZON_DAYS, type MaturityState } from "./engine/maturity";
 import { looksCnp, mcStatus, monitor, visaStatus, type Limits, type Side, type Status } from "./engine/monitor";
 import type { Costs, Outcome, Staffing, Thresholds } from "./engine/policy";
 import { fieldsOf, MAX_RULE, WINDOWS, type Rule } from "./engine/rules";
+import { niceStep } from "./engine/money";
 import { Amount, Inline, pct, useMoney } from "./ui";
 
 const download = (text: string, name: string) => {
@@ -542,10 +543,54 @@ export function CalibrationModule({ d, model }: { d: Dataset; model: string }) {
           </tbody>
         </table>
       </div>
+      <Reliability bands={c.bands} />
       <p className="text-[13px] text-smoke">
-        Each band holds half the payments left, so the riskiest get their own. Expected calibration error {c.ece.toFixed(4)}. Amber: a band of 30 or more off by over half.
+        Each band holds half the payments left, so the riskiest get their own. Expected calibration error {c.ece.toFixed(4)}; Brier score {c.brier.toFixed(4)} (0 is perfect). Amber: a band of 30 or more off by over half.
       </p>
     </div>
+  );
+}
+
+/** Predicted against seen, band by band, on the line where they agree. */
+function Reliability({ bands }: { bands: { n: number; predicted: number; observed: number }[] }) {
+  const W = 420;
+  const H = 360;
+  const pad = { l: 58, r: 16, t: 14, b: 44 };
+  const top = Math.max(0.02, ...bands.map((b) => Math.max(b.predicted, b.observed)));
+  const step = niceStep(top / 4);
+  const max = Math.ceil(top / step) * step;
+  const x = (v: number) => pad.l + (v / max) * (W - pad.l - pad.r);
+  const y = (v: number) => H - pad.b - (v / max) * (H - pad.t - pad.b);
+  const ticks = Array.from({ length: Math.round(max / step) + 1 }, (_, i) => i * step);
+  const nMax = Math.max(...bands.map((b) => b.n));
+  return (
+    <figure className="max-w-md">
+      <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Predicted fraud rate against fraud rate seen, by band of score">
+        {ticks.map((t) => (
+          <g key={t}>
+            <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="var(--rule-soft)" />
+            <text x={pad.l - 8} y={y(t) + 4} textAnchor="end" fontSize="11" fill="var(--smoke)" fontFamily="var(--mono)">
+              {pct(t, t < 0.1 ? 1 : 0)}
+            </text>
+            <text x={x(t)} y={H - pad.b + 18} textAnchor="middle" fontSize="11" fill="var(--smoke)" fontFamily="var(--mono)">
+              {pct(t, t < 0.1 ? 1 : 0)}
+            </text>
+          </g>
+        ))}
+        <line x1={x(0)} y1={y(0)} x2={x(max)} y2={y(max)} stroke="var(--smoke)" strokeDasharray="4 5" />
+        <polyline fill="none" stroke="var(--stopped)" strokeWidth={1.5} points={bands.map((b) => `${x(b.predicted)},${y(b.observed)}`).join(" ")} />
+        {bands.map((b, i) => (
+          <circle key={i} cx={x(b.predicted)} cy={y(b.observed)} r={3 + 4 * Math.sqrt(b.n / nMax)} fill="var(--bone)" fillOpacity={0.85} />
+        ))}
+        <text x={W - pad.r} y={H - 6} textAnchor="end" fontSize="11" fill="var(--smoke)" fontFamily="var(--mono)">
+          predicted
+        </text>
+        <text x={pad.l + 8} y={pad.t + 14} fontSize="11" fill="var(--smoke)" fontFamily="var(--mono)">
+          seen
+        </text>
+      </svg>
+      <figcaption className="mt-3 text-[13px] text-ash">One dot per band, sized by its payments. On the dashed line a score means what it says; above it, fraud is more common than the score says.</figcaption>
+    </figure>
   );
 }
 

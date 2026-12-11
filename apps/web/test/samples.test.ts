@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { readDecisions } from "../src/engine/current";
+import { calibration } from "../src/engine/calibration";
+import { readDecisions, withoutBlocked } from "../src/engine/current";
 import { buildDataset, guessMapping } from "../src/engine/mapping";
 import { rankAuc } from "../src/engine/scoreCheck";
 import { SAMPLES, sampleTable, type SampleId } from "../src/engine/samples";
@@ -47,6 +48,24 @@ describe("synthetic sample files", () => {
       expect(read.reviewed).toBeGreaterThan(0);
       expect(read.unread).toEqual([]);
     }
+  });
+  it("have scores that mean what they say: calibrated by construction", () => {
+    for (const s of SAMPLES) {
+      const c = calibration(open(s.id).dataset, "own")!;
+      if (s.id !== "blocked") expect(c.ece).toBeLessThan(0.01);
+      expect(Math.abs(c.overall.predicted - c.overall.observed)).toBeLessThan(0.01);
+    }
+  });
+  it("leaving out what the old policy blocked pulls the blocked-labels file back towards the diagonal", () => {
+    const d = open("blocked").dataset;
+    const before = calibration(d, "own")!;
+    const after = calibration(withoutBlocked(d, readDecisions(d.cats.decision)!), "own")!;
+    expect(after.ece).toBeLessThan(before.ece);
+    expect(after.brier).toBeLessThan(before.brier);
+    // the top band of the full file claims over 90% fraud but sees under a third; with the blocked payments out the average is honest again
+    expect(before.bands[before.bands.length - 1].predicted).toBeGreaterThan(0.9);
+    expect(before.bands[before.bands.length - 1].observed).toBeLessThan(0.34);
+    expect(Math.abs(after.overall.predicted - after.overall.observed)).toBeLessThan(0.003);
   });
   it("the blocked-labels file records far less fraud among declined payments than the checkout file", () => {
     const share = (id: SampleId) => {

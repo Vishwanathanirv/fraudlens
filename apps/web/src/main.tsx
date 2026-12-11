@@ -15,6 +15,9 @@ import { compiles, forceOf, scoreField, type Rule } from "./engine/rules";
 import { decisionRecord } from "./engine/record";
 import { policyExport } from "./engine/policyExport";
 import { annotatedCsv } from "./engine/annotate";
+import { summaryReport } from "./engine/summaryReport";
+import { drift as driftOf } from "./engine/drift";
+import { stability as stabilityOf } from "./engine/stability";
 import { CalibrationModule, CompareModule, DriftModule, MaturityModule, MonitorModule, RulesModule } from "./operations";
 import { canShow, currencyList, loadRates, moneyFormat, niceStep, rateBetween, type Rates } from "./engine/money";
 import { cheapest, DEFAULT_COSTS, DEFAULT_STAFFING, evaluate, type Costs, type Outcome, type Staffing, type Thresholds } from "./engine/policy";
@@ -724,6 +727,41 @@ function App() {
   const requests = useRequestsSince(own?.at ?? null);
   const live = d ? settledRules.filter((r) => r.on && compiles(d, r.x)).length : 0;
 
+  const [copied, setCopied] = useState<"copied" | "saved" | null>(null);
+  const copySummary = async () => {
+    if (!d || !th || !o) return;
+    const cur = currentOf(d, lines);
+    const text = summaryReport({
+      d,
+      model,
+      th,
+      costs,
+      staffing,
+      rules: settledRules,
+      o,
+      current: cur ? { label: cur.kind === "column" ? "The file's own decisions" : "Your current lines", outcome: currentOutcome(d, model, cur, costs, staffing) } : null,
+      mature,
+      leftOutBlocked: censor && baseRead && baseRead.blocked > 0 ? baseRead.blocked : null,
+      drift: driftOf(d, model, th, costs, staffing, force),
+      stability: stabilityOf(d, model),
+      at: new Date(),
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied("copied");
+    } catch {
+      // Clipboard access can be refused; the same text downloads instead.
+      const url = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `fraudlens-summary-${new Date().toISOString().slice(0, 10)}.md`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setCopied("saved");
+    }
+    setTimeout(() => setCopied(null), 2500);
+  };
+
   const switchData = (next: Dataset | null, note: string | null = null) => {
     const target = next ?? pub!;
     const c = { ...costs, reviewCost: costs.reviewCost * rateBetween(rates, d?.currency ?? "EUR", target.currency) };
@@ -891,6 +929,9 @@ function App() {
               }}
             >
               Download every payment with its action (CSV)
+            </button>
+            <button className="link ml-8 mt-10 text-[15px]" onClick={() => void copySummary()}>
+              {copied === "copied" ? "Copied" : copied === "saved" ? "Saved as a file" : "Copy the audit summary (Markdown)"}
             </button>
           </section>
 

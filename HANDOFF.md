@@ -50,6 +50,9 @@ Annotated CSV (engine/annotate.ts, button on Overview) and synthetic samples (en
 
 Chaos probe flake, root cause found and fixed: with no row picked, Live's detail panel follows the newest payment (current = pick ?? shown[0]) and remounts every batch, so a probe result or a resend message vanished within a quarter second. Probing or resending now pins that payment (onPin sets pick). A new e2e (no row clicked, waits two seconds) fails 4 of 4 without the fix and passes 4 of 4 with it. This replaces the earlier note that the flake had no known cause.
 
+Summary report (engine/summaryReport.ts, Copy the audit summary on Overview; falls back to a .md download if the clipboard is refused) and reliability plot plus Brier score in Calibration. The synthetic samples were changed to be calibrated by construction (score drawn first as r^k with mean equal to the fraud rate, fraud drawn with that probability; night hours double the score): before, scores averaged 19% against 1.2% fraud, which made any calibration demo meaningless. Measured on the blocked-labels sample: all payments ECE 0.0051, Brier 0.0144, top band predicted 95% seen 17%; blocked left out ECE 0.0030, Brier 0.0109. The summary has no step-up or Pareto lines on purpose: that router prices its own local state on the open file and rests on assumed leak, catch and wrong-decline rates, so it is not in the two-line policy the summary describes. Not done: the real .xlsx check (no Python on this machine, an install of a generator library was refused earlier, and the user's files so far were CSV exports).
+
+
 
 
 
