@@ -3,14 +3,17 @@
  * generator (simulated INR cards, labelled as such on screen). The week before the stream warms
  * each card's history, so the first live payment already has velocity and baselines.
  */
-import { FeatureStore, PaymentSimulator, toVector, type FeatureName, type LabeledTransaction } from "@fraudlens/core";
+import { FeatureStore, PaymentSimulator, RingDetector, toVector, type FeatureName, type LabeledTransaction, type Ring } from "@fraudlens/core";
 import { explain, score, type BrowserModel, type Explanation, type Scored } from "./gbdtScorer";
+import { SlidingWindowStore, type Signals } from "./slidingWindowStore";
 
 export type StreamEvent = {
   seq: number;
   tx: LabeledTransaction;
   x: number[];
   features: Record<FeatureName, number>;
+  /** Window state just before this payment was recorded. */
+  signals: Signals;
   res: Scored;
   /** Present when the payment was flagged: explained at scoring time. */
   why?: Explanation;
@@ -23,6 +26,8 @@ export type Stream = {
   resend(id: string): { event: StreamEvent; duplicate: true } | null;
   /** Explains any scored payment on demand. */
   explainEvent(e: StreamEvent): Explanation;
+  /** Card and device rings active in the last six hours, riskiest first. */
+  rings(): Ring[];
   readonly remaining: () => number;
   readonly duplicates: () => number;
   readonly sample: () => { x: number[]; amount: number; tx: LabeledTransaction }[];
@@ -37,9 +42,15 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
   const all = sim.generate(warmDays + liveDays, start).sort((a, b) => a.ts - b.ts);
   const cut = start + warmDays * DAY;
   const store = new FeatureStore();
+  const windows = new SlidingWindowStore();
+  const detector = new RingDetector();
+  const asEvent = (t: LabeledTransaction) => ({ id: t.id, ts: t.ts, cardId: t.cardId, deviceId: t.deviceId, amount: t.amount, lat: t.lat, lon: t.lon });
   const live: LabeledTransaction[] = [];
   for (const t of all) {
-    if (t.ts < cut) store.process(t);
+    if (t.ts < cut) {
+      store.process(t);
+      windows.record(asEvent(t));
+    }
     else live.push(t);
   }
   // Feature vectors for timing only, taken before the stream moves the windows.
@@ -58,12 +69,15 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
         at++;
         return cached;
       }
+      const signals = windows.signals(asEvent(tx));
       const features = store.compute(tx);
       const x = toVector(features);
       const res = score(model, x, tx.amount);
-      const event: StreamEvent = { seq: at, tx, x, features, res };
+      const event: StreamEvent = { seq: at, tx, x, features, signals, res };
       if (res.zone !== "approve") event.why = explain(model, x, tx);
       store.update(tx);
+      windows.record(asEvent(tx));
+      detector.add({ txId: tx.id, ts: tx.ts, cardId: tx.cardId, deviceId: tx.deviceId, merchantId: tx.merchantId, amount: tx.amount, probability: res.p, decision: res.zone === "approve" ? "approve" : res.zone, isFraud: tx.isFraud });
       seen.set(tx.id, event);
       at++;
       return event;
@@ -75,6 +89,7 @@ export function buildStream(model: BrowserModel, opts: { seed?: number; customer
       return { event, duplicate: true };
     },
     explainEvent,
+    rings: () => detector.rings(live[Math.max(0, at - 1)]?.ts ?? cut),
     remaining: () => live.length - at,
     duplicates: () => dupes,
     sample: () => bench,

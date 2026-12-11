@@ -34,7 +34,7 @@ Each repo is `Vishwanathanirv/<name>`. Keep a HANDOFF.md in each; create it when
 - Others: shipped with security policy. Not yet audited this cycle.
 
 ## Next
-1. fraudlens, from the 70-pillar spec (Downloads): Live engine is done. Next in order: sliding-window store with rings and flash-sale normaliser, then four-zone router with Pareto cap and Auto-Optimize (hash keys t1,t2,t3,maxBps), then chaos lab injectors and fuzzer, then random-vs-out-of-time audit with PSI gauges, then analyst tools. Known: the gatekeeper misses 0.11% of fraud money on a fresh seed, just over the 0.1% bound; tighten or say so.
+1. fraudlens, from the 70-pillar spec (Downloads): Live engine and sliding-window store (15m to 7d velocity, spend baseline, travel speed, device and card rings, platform pace, idempotency) are done and shown in the Live section; they do not feed the model, which was trained without them. Next in order: four-zone router with Pareto cap and Auto-Optimize (hash keys t1,t2,t3,maxBps), then chaos lab injectors and fuzzer, then random-vs-out-of-time audit with PSI gauges, then analyst tools. Known: the gatekeeper misses 0.11% of fraud money on a fresh seed, just over the 0.1% bound; tighten or say so.
 2. fraudlens: XLSX import in `import.tsx` and `engine` (parse in the worker, same column mapping as CSV, size cap, tests).
 2. fraudlens: take fresh screenshots into `docs/screenshots/` and show them in README.
 3. Then for each next repo: read its README and RULES.md, run its tests, fix failures, find the biggest gap against real users' complaints, ship it, add screenshots, write its HANDOFF.md.

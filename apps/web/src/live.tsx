@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { byEffect, explain, loadModel, score, timeBatches, type BrowserModel, type Explanation } from "./engine/gbdtScorer";
 import { moneyFormat, rateBetween, type Rates } from "./engine/money";
+import type { Ring } from "@fraudlens/core";
 import { buildStream, clock, type Stream, type StreamEvent } from "./engine/stream";
 import { Inline, MoneyCtx, pct, useMoney, type Money } from "./ui";
 
@@ -26,6 +27,7 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
   const [counts, setCounts] = useState({ n: 0, gate: 0 });
   const [timing, setTiming] = useState<Timing | null>(null);
   const [retry, setRetry] = useState<string | null>(null);
+  const [rings, setRings] = useState<Ring[]>([]);
   const [, bump] = useState(0);
 
   useEffect(() => {
@@ -72,6 +74,7 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
       if (!batch.length) return;
       setCounts((c) => ({ n: c.n + batch.length, gate: c.gate + batch.filter((e) => e.res.stage === "gate").length }));
       setEvents((prev) => [...batch.reverse(), ...prev].slice(0, KEEP));
+      setRings(stream.rings().slice(0, 3));
     }, 250);
     return () => clearInterval(id);
   }, [running, stream, rate]);
@@ -143,6 +146,18 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
           <p className="figure mt-6 text-[13px] text-smoke">
             {counts.n.toLocaleString("en")} scored · {counts.n ? pct(counts.gate / counts.n, 0) : "0%"} cleared by the first {s.gate.trees} trees · {stream.duplicates()} retries ignored
           </p>
+          {rings.length > 0 && (
+            <div className="mt-10">
+              <p className="eyebrow">Rings, last six hours</p>
+              <ul className="mt-3 space-y-2 text-[15px]">
+                {rings.map((r) => (
+                  <li key={r.id} className="figure text-[14px] text-ash">
+                    <span className={r.risk >= 0.5 ? "text-lost" : "text-declined"}>{pct(r.risk, 0)}</span> · {r.cards} cards on {r.devices.length === 1 ? "one device" : `${r.devices.length} devices`} · {r.transactions} payments · {pct(r.flaggedShare, 0)} flagged
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
         <div>
@@ -249,6 +264,7 @@ function Detail({ model, e, why, retry, onRetry }: { model: BrowserModel; e: Str
       <p className="figure mt-4 text-[13px] text-smoke">
         TreeSHAP, log-odds: {why.base.toFixed(2)} typical, {why.margin.toFixed(2)} here. The effects add up exactly.
       </p>
+      <Around e={e} />
       <div className="mt-8 flex flex-wrap items-baseline gap-x-6 gap-y-2 text-[15px]">
         <button className="link" onClick={onRetry}>
           Send it again
@@ -256,5 +272,33 @@ function Detail({ model, e, why, retry, onRetry }: { model: BrowserModel; e: Str
         {retry && <span className="text-ash">Same answer returned. Card history unchanged.</span>}
       </div>
     </div>
+  );
+}
+
+const gap = (s: number | null) => (s === null ? "first payment" : s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : s < 172800 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} days ago`);
+
+/** What the sliding windows held just before this payment. */
+function Around({ e }: { e: StreamEvent }) {
+  const g = e.signals;
+  const m = useMoney();
+  const rows: [string, string][] = [
+    ["Card, 15 min · 1 h · 24 h", `${g.n15m} · ${g.n1h} · ${g.n24h} payments`],
+    ["Spent today vs usual", g.spendRatio === null ? "no history" : `${m.fmt(g.sum24h * m.k)} · ${g.spendRatio.toFixed(1)}×`],
+    ["Previous payment", g.speedKmh !== null && g.speedKmh > 300 ? `${gap(g.secondsSincePrev)}, ${Math.round(g.speedKmh).toLocaleString("en")} km/h away` : gap(g.secondsSincePrev)],
+    ["Cards on this device, 24 h", String(g.deviceOtherCards24h + 1)],
+    ["Devices on this card, 7 d", String(g.cardDevices7d)],
+    ["Platform pace", `${g.surge.toFixed(1)}× its day`],
+    ["Card pace vs its own", g.n1h === 0 ? "none in the last hour" : g.surge > 1.05 ? `${g.velocityRatio.toFixed(1)}×, ${g.velocityRatioNormalised.toFixed(1)}× after the platform's pace` : `${g.velocityRatio.toFixed(1)}×`],
+  ];
+  return (
+    <dl className="mt-8 max-w-xl text-[14px]">
+      <dt className="eyebrow">Around this payment</dt>
+      {rows.map(([k, v]) => (
+        <dd key={k} className="mt-2 grid grid-cols-[minmax(0,11.5rem)_1fr] gap-3 border-t border-rule-soft pt-2">
+          <span className="text-ash">{k}</span>
+          <span className="figure">{v}</span>
+        </dd>
+      ))}
+    </dl>
   );
 }
