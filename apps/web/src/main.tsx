@@ -14,6 +14,7 @@ import { DEFAULT_LIMITS, type Limits } from "./engine/monitor";
 import { compiles, forceOf, scoreField, type Rule } from "./engine/rules";
 import { decisionRecord } from "./engine/record";
 import { policyExport } from "./engine/policyExport";
+import { annotatedCsv } from "./engine/annotate";
 import { CalibrationModule, CompareModule, DriftModule, MaturityModule, MonitorModule, RulesModule } from "./operations";
 import { canShow, currencyList, loadRates, moneyFormat, niceStep, rateBetween, type Rates } from "./engine/money";
 import { cheapest, DEFAULT_COSTS, DEFAULT_STAFFING, evaluate, type Costs, type Outcome, type Staffing, type Thresholds } from "./engine/policy";
@@ -877,6 +878,19 @@ function App() {
               }}
             >
               Download the policy as JSON
+            </button>
+            <button
+              className="link ml-8 mt-10 text-[15px]"
+              onClick={() => {
+                const url = URL.createObjectURL(new Blob([annotatedCsv(d, model, th, o)], { type: "text/csv" }));
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `fraudlens-payments-${new Date().toISOString().slice(0, 10)}.csv`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}
+            >
+              Download every payment with its action (CSV)
             </button>
           </section>
 

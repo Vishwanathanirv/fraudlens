@@ -187,7 +187,9 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
               e={current}
               why={current.why ?? stream.explainEvent(current)}
               retry={retry === current.tx.id}
+              onPin={() => setPick(current)}
               onRetry={() => {
+                setPick(current);
                 stream.resend(current.tx.id);
                 setRetry(current.tx.id);
                 bump((n) => n + 1);
@@ -248,7 +250,7 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
 }
 const Note = ({ children }: { children: React.ReactNode }) => <span className="mt-2 block text-[14px] text-ash">{children}</span>;
 
-function Detail({ model, stream, e, why, retry, onRetry }: { model: BrowserModel; stream: Stream; e: StreamEvent; why: Explanation; retry: boolean; onRetry: () => void }) {
+function Detail({ model, stream, e, why, retry, onRetry, onPin }: { model: BrowserModel; stream: Stream; e: StreamEvent; why: Explanation; retry: boolean; onRetry: () => void; onPin: () => void }) {
   const m = useMoney();
   const [tone, text] = ZONE[e.res.zone];
   const rows = byEffect(why, 8);
@@ -290,7 +292,7 @@ function Detail({ model, stream, e, why, retry, onRetry }: { model: BrowserModel
         TreeSHAP, log-odds: {why.base.toFixed(2)} typical, {why.margin.toFixed(2)} here. The effects add up exactly.
       </p>
       <Around e={e} />
-      {e.res.zone !== "approve" && <Evasions model={model} stream={stream} e={e} />}
+      {e.res.zone !== "approve" && <Evasions model={model} stream={stream} e={e} onPin={onPin} />}
       <div className="mt-8 flex flex-wrap items-baseline gap-x-6 gap-y-2 text-[15px]">
         <button className="link" onClick={onRetry}>
           Send it again

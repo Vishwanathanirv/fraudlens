@@ -46,4 +46,10 @@ Score check, working hours, policy export: mapping.buildDataset runs checkScore 
 
 Dates pass: found by running a user's CSV saved from Excel (Book 1(Sheet1).csv, six made-up rows, dates like 11/2/2026 9:14): none of the times were read, so the file was refused. mapping.timeOf now reads a/b/year slash dates with optional time, seconds and AM or PM (UTC, calendar-checked so 31/2 is refused); detectOrder works the order out from the column and flags a guess; import has a Dates selector (work it out, month first, day first). Also fixed: a time with no zone was parsed in the viewer's zone while every hour and weekday in the app reads UTC, so an Indian machine showed 09:14 as hour 3; zoneless times are now taken as written. Dispute dates use the same detection. The chaos probe e2e flaked twice in about eight full runs (never alone, never in ten concurrent runs): its two assertions now allow 30 s; no root cause found. The real .xlsx written by Excel or LibreOffice is still untested: the user's file was a CSV export, which does not exercise the xlsx reader.
 
+Annotated CSV (engine/annotate.ts, button on Overview) and synthetic samples (engine/samples.ts, links in Your data; three kinds, 3,000 payments each, seeded; the blocked kind records fraud for only 12% of declined fraud so the censor switch has something to show). Asked for in the user's lists and still not done: column mapper with fuzzy names beyond the existing guess, Markdown summary report, cohort slices and lift chart, regret matrix, reliability curve, keyboard triage, rule mining from SHAP clusters, snapshot A/B comparison, load progress and memory guardrails, case permalink.
+
+Chaos probe flake, root cause found and fixed: with no row picked, Live's detail panel follows the newest payment (current = pick ?? shown[0]) and remounts every batch, so a probe result or a resend message vanished within a quarter second. Probing or resending now pins that payment (onPin sets pick). A new e2e (no row clicked, waits two seconds) fails 4 of 4 without the fix and passes 4 of 4 with it. This replaces the earlier note that the flake had no known cause.
+
+
+
 

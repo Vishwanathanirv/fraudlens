@@ -122,12 +122,16 @@ export function Incidents({ events, model }: { events: StreamEvent[]; model: Bro
 }
 
 /** Asks how little the attacker must change for this payment to pass. */
-export function Evasions({ model, stream, e }: { model: BrowserModel; stream: Stream; e: StreamEvent }) {
+export function Evasions({ model, stream, e, onPin }: { model: BrowserModel; stream: Stream; e: StreamEvent; onPin: () => void }) {
   const m = useMoney();
   const [res, setRes] = useState<FuzzResult | null>(null);
   return (
     <div className="mt-8 text-[15px]">
-      <button className="link" onClick={() => setRes(fuzz(model, (tx) => stream.probe(tx), e.tx))}>
+      <button className="link" onClick={() => {
+          // Without a pick the panel follows the newest payment; probing this one keeps it on screen.
+          onPin();
+          setRes(fuzz(model, (tx) => stream.probe(tx), e.tx));
+        }}>
         Probe for evasions
       </button>
       {res && (

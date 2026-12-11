@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import type { Table } from "./engine/csv";
 import type { Dataset } from "./engine/dataset";
 import { xlsxInWorker } from "./engine/xlsxClient";
+import { SAMPLES, sampleTable, type SampleId } from "./engine/samples";
 import { currencyList, type Rates } from "./engine/money";
 import { buildDataset, FIELD_LABEL, guessMapping, REQUIRED, TEMPLATE, type Field, type Mapping } from "./engine/mapping";
 
@@ -87,6 +88,13 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
     }
   };
 
+  const sample = (id: SampleId) => {
+    const t = sampleTable(id);
+    const s = SAMPLES.find((x) => x.id === id)!;
+    const { dataset } = buildDataset(t, guessMapping(t.header), `${s.name} sample (synthetic)`, "INR");
+    onLoad(dataset, `Synthetic file made in your browser from a fixed seed, not real payments. ${s.note}`);
+  };
+
   const template = () => {
     const url = URL.createObjectURL(new Blob([TEMPLATE], { type: "text/csv" }));
     const a = document.createElement("a");
@@ -160,6 +168,14 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
             )}
           </div>
           <p className="mt-6 text-[14px] text-smoke">Read in this browser. Never uploaded.</p>
+          <p className="mt-4 text-[14px] text-smoke">
+            No file? Open a synthetic one:
+            {SAMPLES.map((s) => (
+              <button key={s.id} className="link ml-4" title={s.note} onClick={() => sample(s.id)}>
+                {s.name}
+              </button>
+            ))}
+          </p>
         </div>
       )}
       <input
