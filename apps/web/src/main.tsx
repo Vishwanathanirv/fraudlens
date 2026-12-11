@@ -22,6 +22,7 @@ import { LiveModule } from "./live";
 import { RouterModule } from "./router";
 import { RigorModule } from "./rigor";
 import { ORDER_LABEL, queueOrders } from "./engine/queueOrder";
+import { currentOf, currentOutcome, readDecisions, withoutBlocked } from "./engine/current";
 import { loadModel } from "./engine/gbdtScorer";
 import { DeskModule } from "./desk";
 import { DEFAULT_LIMITS4, DEFAULT_ROUTER_COSTS, type RouteSettings } from "./engine/evPolicyOptimizer";
@@ -34,7 +35,7 @@ for (const font of ['16px "Instrument Serif"', '16px "Hanken Grotesk Variable"',
 
 /* ───────────── settings in the address, so a view can be shared (never the data itself) */
 
-type Settings = { costs: Costs; staffing: Staffing; view: string; rules: Rule[]; limits: Limits; mature: boolean; route: RouteSettings | null };
+type Settings = { costs: Costs; staffing: Staffing; view: string; rules: Rule[]; limits: Limits; mature: boolean; route: RouteSettings | null; censor: boolean; current: Thresholds | null };
 const LIMIT_KEYS: [keyof Limits, string][] = [
   ["visaRatio", "vr"],
   ["visaCount", "vc"],
@@ -60,6 +61,8 @@ function readHash(): Partial<Settings> {
   if (rules) out.rules = rules;
   if (LIMIT_KEYS.some(([, k]) => n(k) !== undefined)) out.limits = Object.fromEntries(LIMIT_KEYS.map(([f, k]) => [f, n(k) === undefined ? DEFAULT_LIMITS[f] : f.endsWith("Ratio") ? n(k)! / 100 : n(k)!])) as Limits;
   if (p.get("mat") === "1") out.mature = true;
+  if (p.get("cn") === "1") out.censor = true;
+  if (n("cb") !== undefined && n("cr") !== undefined) out.current = { block: n("cb")!, review: Math.min(n("cr")!, n("cb")!) };
   // The router's link keys: cutoffs in basis points of probability, limits, and the costs it lets you set.
   if (n("t3") !== undefined) {
     const d = DEFAULT_ROUTER_COSTS;
@@ -74,6 +77,11 @@ function writeHash(s: Settings) {
   if (s.rules.some((r) => r.x.trim())) p.set("r", encodeRules(s.rules));
   for (const [f, k] of LIMIT_KEYS) if (s.limits[f] !== DEFAULT_LIMITS[f]) p.set(k, String(f.endsWith("Ratio") ? +(s.limits[f] * 100).toFixed(2) : s.limits[f]));
   if (s.mature) p.set("mat", "1");
+  if (s.censor) p.set("cn", "1");
+  if (s.current && Number.isFinite(s.current.block) && Number.isFinite(s.current.review)) {
+    p.set("cb", String(+s.current.block.toFixed(6)));
+    p.set("cr", String(+s.current.review.toFixed(6)));
+  }
   if (s.route) {
     const r = s.route;
     p.set("t1", String(r.t1));
@@ -479,6 +487,83 @@ function Cases({ d, model, o }: { d: Dataset; model: string; o: Outcome }) {
   );
 }
 
+/** The policy the team runs today against the one chosen below, priced the same way. */
+function Baseline({ d, model, costs, staffing, o, lines, setLines, th, blocked, censor, setCensor }: { d: Dataset; model: string; costs: Costs; staffing: Staffing; o: Outcome; lines: Thresholds | null; setLines: (t: Thresholds | null) => void; th: Thresholds; blocked: number; censor: boolean; setCensor: (v: boolean) => void }) {
+  const m = useMoney();
+  const cur = useMemo(() => currentOf(d, lines), [d, lines]);
+  const co = useMemo(() => (cur ? currentOutcome(d, model, cur, costs, staffing) : null), [d, model, cur, costs, staffing]);
+  const prob = d.probabilities[model];
+  const sc = d.score[model];
+  const range = useMemo<[number, number]>(() => [sc.reduce((a, b) => (b < a ? b : a), Infinity), sc.reduce((a, b) => (b > a ? b : a), -Infinity)], [sc]);
+  const read = cur?.kind === "column" ? cur.read : null;
+  const diff = co ? co.cost.total - o.cost.total : 0;
+  const same = co ? Math.abs(diff) < 0.005 * Math.max(1, co.cost.total) : false;
+  return (
+    <div className="mt-8 max-w-2xl text-[15px] leading-[1.7] text-ash">
+      {co && cur ? (
+        <p>
+          Your current policy, {cur.kind === "column" ? (
+            <>
+              the file's own decisions ({read!.blocked.toLocaleString("en")} blocked, {read!.reviewed.toLocaleString("en")} to review)
+            </>
+          ) : (
+            <>
+              block at <ScoreInline value={cur.th.block} prob={prob} range={range} label="current block line" onChange={(v) => setLines({ block: v, review: Math.min(cur.th.review, v) })} />, review from{" "}
+              <ScoreInline value={cur.th.review} prob={prob} range={range} label="current review line" onChange={(v) => setLines({ block: Math.max(cur.th.block, v), review: v })} />
+            </>
+          )}
+          , costs <span className="figure text-bone">{m.fmt(co.cost.total * m.k)}</span>. The policy below costs <span className="figure text-bone">{m.fmt(o.cost.total * m.k)}</span>
+          {same ? ": about the same." : diff > 0 ? <>: <span className="figure text-stopped">{m.fmt(diff * m.k)} less</span>.</> : <>: <span className="figure text-declined">{m.fmt(-diff * m.k)} more</span>.</>}
+        </p>
+      ) : (
+        <p>
+          <button className="link" onClick={() => setLines({ block: th.block, review: th.review })}>
+            Compare with the policy you run today
+          </button>
+        </p>
+      )}
+      {(cur?.kind === "lines" || (cur?.kind === "column" && lines === null)) && (
+        <p className="mt-2 text-[13px] text-smoke">
+          {cur?.kind === "lines" ? (
+            <>
+              <button className="link" onClick={() => setLines(null)}>
+                {readDecisions(d.cats.decision) || blocked > 0 ? "Use the file's own decisions instead" : "Remove"}
+              </button>
+            </>
+          ) : (
+            <>
+              <button className="link" onClick={() => setLines({ block: th.block, review: th.review })}>
+                Type in your lines instead
+              </button>
+              {read!.unread.length > 0 && <span className="ml-3">Not read as a decision: {read!.unread.join(", ")}.</span>}
+            </>
+          )}
+        </p>
+      )}
+      {blocked > 0 && (
+        <p className="mt-4 text-[13px] text-smoke">
+          {censor ? (
+            <>
+              {blocked.toLocaleString("en")} payments your file blocked are left out, because a blocked payment never completes, so its fraud label is not evidence. Everything here describes the payments that went through.{" "}
+              <button className="link" onClick={() => setCensor(false)}>
+                Put them back
+              </button>
+            </>
+          ) : (
+            <>
+              {blocked.toLocaleString("en")} payments in your file were blocked by your current policy. If fraud is recorded only for payments that went through,{" "}
+              <button className="link" onClick={() => setCensor(true)}>
+                leave them out
+              </button>
+              .
+            </>
+          )}
+        </p>
+      )}
+    </div>
+  );
+}
+
 /* ───────────── privacy, provable */
 
 /** Network requests made after the visitor's file was opened, as the browser itself records them. */
@@ -536,6 +621,9 @@ function App() {
   const [limits, setLimits] = useState<Limits>(init.limits ?? DEFAULT_LIMITS);
   const [mature, setMature] = useState(init.mature ?? false);
   const [route, setRoute] = useState<RouteSettings | null>(init.route ?? null);
+  // The policy the team runs today, typed in; and whether to leave out what that policy blocked (its fraud was never observed).
+  const [lines, setLines] = useState<Thresholds | null>(init.current ?? null);
+  const [censor, setCensor] = useState(init.censor ?? false);
   // After a disputes join, the lines are re-tuned on the data shown (the mature part, if that is on).
   const [retune, setRetune] = useState(false);
   useEffect(() => {
@@ -546,7 +634,13 @@ function App() {
   const base = own?.d ?? pub;
   const mat = useMemo(() => (base ? maturity(base) : null), [base]);
   // With maturity on, every section judges only payments old enough for their reports to be in.
-  const d = useMemo(() => (base && mature && mat?.ok ? subset(base, (i) => base.t[i] <= matureCut(mat.m)) : base), [base, mature, mat]);
+  const baseRead = useMemo(() => (base ? readDecisions(base.cats.decision) : null), [base]);
+  const d = useMemo(() => {
+    if (!base) return base;
+    const cut = mature && mat?.ok ? matureCut(mat.m) : Infinity;
+    if (censor && baseRead && baseRead.blocked > 0) return withoutBlocked(base, baseRead, cut);
+    return cut === Infinity ? base : subset(base, (i) => base.t[i] <= cut);
+  }, [base, mature, mat, censor, baseRead]);
   // Until a rule is written, one example shows the backtester working on whatever data is open.
   const rules = useMemo<Rule[]>(() => ruleState ?? (d ? [{ x: `amount >= 500 and ${scoreField(d.models[0])} >= 0.05`, a: "review", on: false }] : []), [ruleState, d]);
   // Typing in a rule that is in the policy recomputes every section, so that waits for a pause.
@@ -558,7 +652,7 @@ function App() {
       setRetune(false);
     }
   }, [d, th, model, costs, retune]);
-  useEffect(() => writeHash({ costs, staffing, view, rules: ruleState ?? [], limits, mature, route }), [costs, staffing, view, ruleState, limits, mature, route]);
+  useEffect(() => writeHash({ costs, staffing, view, rules: ruleState ?? [], limits, mature, route, censor, current: lines }), [costs, staffing, view, ruleState, limits, mature, route, censor, lines]);
 
   // A currency we can't convert to (no rates loaded, or an unknown code in a link) shows the original.
   const shown = d && !canShow(rates, view, d.currency) ? d.currency : view;
@@ -578,6 +672,8 @@ function App() {
     setOwn(next ? { d: next, at: performance.now(), note } : null);
     setView(target.currency);
     setMature(false);
+    setCensor(false);
+    setLines(null);
     document.getElementById("overview")?.scrollIntoView({ behavior: "smooth" });
   };
 
@@ -671,6 +767,7 @@ function App() {
               Stops <Amount v={o.fraud.stoppedAmt} className="text-stopped" serif /> of <Amount v={sum.fraudAmt} serif /> fraud. Saves <Amount v={saved} serif /> against no screening.
             </h1>
             {own?.note && <p className="mt-4 text-[14px] text-smoke">{own.note}</p>}
+            <Baseline d={d} model={model} costs={costs} staffing={staffing} o={o} lines={lines} setLines={setLines} th={th} blocked={baseRead?.blocked ?? 0} censor={censor} setCensor={(v) => { setCensor(v); setRetune(true); }} />
             {shown !== d.currency && rates && (
               <p className="mt-4 text-[14px] text-smoke">
                 Converted from {d.currency} at the ECB rate of {rates.date}.
