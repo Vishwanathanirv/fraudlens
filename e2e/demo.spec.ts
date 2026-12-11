@@ -44,7 +44,7 @@ test("segments break fraud down, and cases list what the policy touched", async 
   await expect(page.locator("#segments tbody tr").first()).toContainText(":00");
   const cases = page.locator("#cases");
   await cases.scrollIntoViewIfNeeded();
-  await cases.locator("tbody tr").first().click();
+  await cases.locator("table").last().locator("tbody tr").first().click();
   await expect(cases.getByText(/Component V\d+/).first()).toBeVisible();
 });
 

@@ -21,6 +21,7 @@ import { Import } from "./import";
 import { LiveModule } from "./live";
 import { RouterModule } from "./router";
 import { RigorModule } from "./rigor";
+import { ORDER_LABEL, queueOrders } from "./engine/queueOrder";
 import { loadModel } from "./engine/gbdtScorer";
 import { DeskModule } from "./desk";
 import { DEFAULT_LIMITS4, DEFAULT_ROUTER_COSTS, type RouteSettings } from "./engine/evPolicyOptimizer";
@@ -359,8 +360,43 @@ function Cases({ d, model, o }: { d: Dataset; model: string; o: Outcome }) {
     return d.fraud[i] ? ["text-stopped", "Reviewed · fraud"] : ["text-ash", "Reviewed · genuine"];
   };
   const explainable = model === "gbdt" && d.kind === "public";
+  const reviewed = useMemo(() => d.t.map((_, i) => i).filter((i) => o.band[i] === "review"), [d, o]);
+  const [k, setK] = useState(20);
+  const orders = useMemo(() => queueOrders(d, sc, reviewed, Math.min(k, Math.max(1, reviewed.length)), Boolean(prob)), [d, sc, reviewed, k, prob]);
   return (
     <div>
+      {reviewed.length > 0 && (
+        <div className="mb-14 max-w-3xl">
+          <p className="text-[17px] leading-[1.8]">
+            The policy sends <span className="figure">{reviewed.length.toLocaleString("en")}</span> payments to review, <span className="figure">{orders.total.toLocaleString("en")}</span> of them fraud. An analyst who can open only the first{" "}
+            <Inline value={Math.min(k, reviewed.length)} min={1} max={reviewed.length} step={reviewed.length > 200 ? 10 : 1} onChange={setK} label="Cases an analyst can open" /> finds:
+          </p>
+          <table className="mt-6 w-full text-[15px]">
+            <thead>
+              <tr className="eyebrow text-left">
+                <th className="pb-3 font-normal">Open first by</th>
+                <th className="pb-3 text-right font-normal">Fraud found</th>
+                <th className="pb-3 text-right font-normal">Fraud money found</th>
+              </tr>
+            </thead>
+            <tbody>
+              {orders.results.map((r) => (
+                <tr key={r.key} className="border-t border-rule-soft">
+                  <td className="py-2.5">{ORDER_LABEL[r.key]}</td>
+                  <td className="figure py-2.5 text-right">
+                    {r.fraud} <span className="text-smoke">of {orders.opened}</span>
+                  </td>
+                  <td className="figure py-2.5 text-right">
+                    {m.fmt(r.fraudMoney * m.k)}
+                    {r.fraudMoney === Math.max(...orders.results.map((x) => x.fraudMoney)) && r.fraudMoney > 0 && <span className="ml-2 text-stopped">most</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="mt-3 text-[13px] text-smoke">Measured on this file's own labels. The reviewed payments are ranked as one list; Staffing models the clock.</p>
+        </div>
+      )}
       <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2 text-[15px]" role="tablist" aria-label="Which cases">
         {(
           [
@@ -473,12 +509,16 @@ const NAV = [
   ["#calibration", "Calibration"],
   ["#models", "Models"],
   ["#drift", "Drift"],
+  ["#data", "Your data"],
+  ["#method", "Method"],
+] as const;
+
+/** These run on simulated traffic from the repository's generator, never on the visitor's file. */
+const LAB = [
   ["#router", "Router"],
   ["#rigor", "Rigor"],
   ["#desk", "Desk"],
   ["#live", "Live"],
-  ["#data", "Your data"],
-  ["#method", "Method"],
 ] as const;
 
 function App() {
@@ -612,6 +652,12 @@ function App() {
               {t}
             </a>
           ))}
+          <p className="eyebrow pt-6">Lab, simulated</p>
+          {LAB.map(([h, t]) => (
+            <a key={h} href={h} className="block hover:text-bone">
+              {t}
+            </a>
+          ))}
         </nav>
 
         <main className="min-w-0">
@@ -715,22 +761,6 @@ function App() {
             </Section>
           )}
 
-          <Section id="router" kicker="Router" title="Four zones, one policy.">
-            <RouterModule rates={rates} view={shown} route={route} setRoute={setRoute} />
-          </Section>
-
-          <Section id="rigor" kicker="Rigor" title="Would the number hold up?">
-            <RigorModule />
-          </Section>
-
-          <Section id="desk" kicker="Desk" title="What an analyst does next.">
-            <DeskModule rates={rates} view={shown} route={route} />
-          </Section>
-
-          <Section id="live" kicker="Live" title="Score a stream, payment by payment.">
-            <LiveModule rates={rates} view={shown} />
-          </Section>
-
           <Section id="data" kicker="Your data" title="Run it on your own transactions.">
             <Import current={d} rates={rates} onLoad={(next, note) => switchData(next, note)} onReset={() => switchData(null)} />
           </Section>
@@ -773,6 +803,27 @@ function App() {
                 </tbody>
               </table>
             </div>
+          </Section>
+
+          <div className="border-t border-rule pt-16" id="lab">
+            <p className="eyebrow">Lab, simulated</p>
+            <p className="mt-3 max-w-xl text-[15px] text-ash">The four sections below run on simulated rupee payments from the repository's generator. Your file is not used here.</p>
+          </div>
+
+          <Section id="router" kicker="Router" title="Four zones, one policy.">
+            <RouterModule rates={rates} view={shown} route={route} setRoute={setRoute} />
+          </Section>
+
+          <Section id="rigor" kicker="Rigor" title="Would the number hold up?">
+            <RigorModule />
+          </Section>
+
+          <Section id="desk" kicker="Desk" title="What an analyst does next.">
+            <DeskModule rates={rates} view={shown} route={route} />
+          </Section>
+
+          <Section id="live" kicker="Live" title="Score a stream, payment by payment.">
+            <LiveModule rates={rates} view={shown} />
           </Section>
 
           <footer className="border-t border-rule py-12 text-[13px] text-smoke">Payment data © ULB Machine Learning Group and Worldline (<a className="underline underline-offset-4 hover:text-ash" href={bench.dataset.home} rel="noreferrer">publisher</a>, <a className="underline underline-offset-4 hover:text-ash" href={bench.dataset.source} rel="noreferrer">file used</a>), {bench.dataset.licence}; derived data here under the same licence. Rates: European Central Bank. Code: MIT.</footer>
