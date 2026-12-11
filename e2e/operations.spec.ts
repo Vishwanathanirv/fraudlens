@@ -134,5 +134,6 @@ test("drift compares the earlier and later half", async ({ page }) => {
   await page.goto("/");
   const s = page.locator("#drift");
   await expect(s).toContainText("between the earlier and later half");
-  await expect(s.getByRole("row")).toHaveCount(7);
+  // the half-by-half table; the window-by-window table below it has its own spec
+  await expect(s.locator("table").first().getByRole("row")).toHaveCount(7);
 });

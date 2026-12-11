@@ -117,3 +117,59 @@ describe("merchant surge", () => {
     expect(w.signals(at(3, "z", t0 + 2000)).merchantCards10m).toBe(2);
   });
 });
+
+describe("bounded state", () => {
+  const T = Date.UTC(2026, 10, 1);
+  const E = (i: number, ts: number, cardId: string, deviceId = `dev-${cardId}`, merchantId = `m${i % 5}`, amount = 1000) => ({ id: `e${i}`, ts, cardId, deviceId, amount, lat: 12.97, lon: 77.59, merchantId });
+
+  it("holds a bounded amount through thirty days of stream time, and never loses a window's worth", () => {
+    const s = new SlidingWindowStore();
+    let i = 0;
+    for (let day = 0; day < 30; day++)
+      for (let c = 0; c < 200; c++) s.record(E(i++, T + day * DAY_MS + c * 60_000, `card-${day}-${c}`, `dev-${day}-${c}`, `m-${day}-${c % 7}`, 49_000));
+    const h = s.held();
+    // one day of cards, plus the eight-day margin: nowhere near the 6,000 recorded
+    expect(h.cards).toBeLessThanOrEqual(200 * 10);
+    expect(h.ids).toBeLessThanOrEqual(200 * 10);
+    expect(h.devices).toBeLessThanOrEqual(200 * 10);
+    expect(h.near).toBeLessThanOrEqual(200 * 10 * 2);
+    expect(h.merchants).toBeLessThanOrEqual(7 * 10);
+  });
+
+  it("gives exactly the same signals as a store that never drops anything", () => {
+    const keep = new SlidingWindowStore({ sweep: false });
+    const swept = new SlidingWindowStore();
+    const events = [];
+    let i = 0;
+    for (let day = 0; day < 25; day++)
+      for (let k = 0; k < 120; k++) {
+        const c = (day * 7 + k) % 40;
+        events.push(E(i++, T + day * DAY_MS + k * 11 * 60_000, `c${c}`, `d${c % 9}`, `m${k % 4}`, k % 17 === 0 ? 49_000 : 300 + k));
+      }
+    let compared = 0;
+    for (const e of events) {
+      const a = keep.signals(e);
+      const b = swept.signals(e);
+      expect(b).toEqual(a);
+      compared++;
+      keep.record(e);
+      swept.record(e);
+    }
+    expect(compared).toBe(events.length);
+    // and the swept store really is smaller
+    expect(swept.held().ids).toBeLessThan(keep.held().ids);
+  });
+
+  it("still ignores a retry inside the margin, and counts a retry after eight days as new", () => {
+    const s = new SlidingWindowStore();
+    const first = E(0, T, "a");
+    expect(s.record(first)).toBe(true);
+    s.record(E(1, T + 2 * DAY_MS, "b"));
+    expect(s.record(first)).toBe(false);
+    s.record(E(2, T + 9 * DAY_MS, "c"));
+    s.record(E(3, T + 9 * DAY_MS + 2 * 3_600_000, "d"));
+    expect(s.has("e0")).toBe(false);
+  });
+});
+
+const DAY_MS = 86_400_000;

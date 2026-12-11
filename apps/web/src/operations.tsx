@@ -6,6 +6,7 @@ import { xlsxToTable } from "./engine/xlsx";
 import { DISPUTE_FIELDS, DISPUTES_TEMPLATE, guessDisputeMapping, joinDisputes, type DisputeMapping } from "./engine/disputes";
 import { calibration } from "./engine/calibration";
 import { compareModels } from "./engine/compare";
+import { stability } from "./engine/stability";
 import { drift, type Half } from "./engine/drift";
 import { timeLabel } from "./charts";
 import { HORIZON_DAYS, type MaturityState } from "./engine/maturity";
@@ -609,6 +610,58 @@ export function CompareModule({ d, costs, staffing, force, model, setModel }: { 
 
 /* ───────────── drift */
 
+/** Ranking quality of the score through the file, with intervals, so decay is told apart from noise. */
+function Stable({ d, model }: { d: Dataset; model: string }) {
+  const s = useMemo(() => stability(d, model), [d, model]);
+  if (!s) return <p className="max-w-3xl text-[14px] text-smoke">Too little fraud to judge the score window by window: each window needs at least ten cases.</p>;
+  const when = (w: { from: number; to: number }) => `${timeLabel(d, w.from)} – ${timeLabel(d, w.to)}`;
+  const q = (v: number) => v.toFixed(3);
+  return (
+    <div className="space-y-6 border-t border-rule pt-10">
+      <p className="max-w-3xl font-serif text-[clamp(1.3rem,2.2vw,1.7rem)] leading-snug">
+        {s.verdict === "steady" && <>The score ranks fraud as well at the end as at the start, within what chance explains.</>}
+        {s.verdict === "fell" && (
+          <>
+            The score ranks fraud <span className="text-lost">worse</span> now: {q(s.first.auc)} at the start, {q(s.last.auc)} at the end, and the intervals do not overlap.
+          </>
+        )}
+        {s.verdict === "rose" && (
+          <>
+            The score ranks fraud <span className="text-stopped">better</span> now: {q(s.first.auc)} at the start, {q(s.last.auc)} at the end, and the intervals do not overlap.
+          </>
+        )}
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[34rem] max-w-3xl text-[15px]">
+          <thead>
+            <tr className="eyebrow text-left">
+              <th className="pb-3 font-normal">Window</th>
+              <th className="pb-3 text-right font-normal">Payments</th>
+              <th className="pb-3 text-right font-normal">Fraud</th>
+              <th className="pb-3 text-right font-normal">Ranking quality</th>
+              <th className="pb-3 text-right font-normal">95% interval</th>
+            </tr>
+          </thead>
+          <tbody>
+            {s.windows.map((w, i) => (
+              <tr key={i} className="border-t border-rule-soft">
+                <td className="py-3 text-ash">{when(w)}</td>
+                <td className="figure py-3 text-right">{w.payments.toLocaleString("en")}</td>
+                <td className="figure py-3 text-right">{w.fraud.toLocaleString("en")}</td>
+                <td className="figure py-3 text-right text-bone">{q(w.auc)}</td>
+                <td className="figure py-3 text-right text-smoke">
+                  {q(w.lo)} – {q(w.hi)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="text-[13px] text-smoke">Ranking quality is the chance a fraud payment scores above a genuine one (0.5 is chance, 1 is perfect). Windows hold equal numbers of fraud cases. Recent fraud is reported late, so the last windows can look better or worse than they are: under Labels, judge only payments old enough to be settled.</p>
+    </div>
+  );
+}
+
 export function DriftModule({ d, model, th, costs, staffing, force }: { d: Dataset; model: string; th: Thresholds; costs: Costs; staffing: Staffing; force?: Uint8Array }) {
   const m = useMoney();
   const r = useMemo(() => drift(d, model, th, costs, staffing, force), [d, model, th, costs, staffing, force]);
@@ -649,6 +702,7 @@ export function DriftModule({ d, model, th, costs, staffing, force }: { d: Datas
         </table>
       </div>
       <p className="text-[13px] text-smoke">Split at the middle payment by time. Population stability index over the earlier half's score deciles: under 0.1 steady, 0.1–0.25 moving, over 0.25 shifted. Same lines, team and rules in both halves.</p>
+      <Stable d={d} model={model} />
     </div>
   );
 }

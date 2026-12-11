@@ -115,6 +115,38 @@ export function evaluateAt(L: Ledger, i1: number, i2: number, i3: number, c: Rou
   };
 }
 
+/**
+ * The three numbers the search compares, written into `out` as [profit, chargebacks per ten thousand,
+ * genuine approval] without allocating, so a search of hundreds of thousands of policies stays cheap.
+ * The arithmetic is the same, operation for operation, as `evaluateAt`, so the two agree exactly.
+ */
+export function priceAt(L: Ledger, i1: number, i2: number, i3: number, c: RouterCosts, out: Float64Array): void {
+  const n = L.n;
+  const aPay = L.count[i1] - L.count[0];
+  const aFraud = L.fraudCount[i1] - L.fraudCount[0];
+  const aFA = L.fraudAmount[i1] - L.fraudAmount[0];
+  const aGA = L.genuineAmount[i1] - L.genuineAmount[0];
+  const sPay = L.count[i2] - L.count[i1];
+  const sFraud = L.fraudCount[i2] - L.fraudCount[i1];
+  const sFA = L.fraudAmount[i2] - L.fraudAmount[i1];
+  const sGA = L.genuineAmount[i2] - L.genuineAmount[i1];
+  const rPay = L.count[i3] - L.count[i2];
+  const rFraud = L.fraudCount[i3] - L.fraudCount[i2];
+  const rFA = L.fraudAmount[i3] - L.fraudAmount[i2];
+  const rGA = L.genuineAmount[i3] - L.genuineAmount[i2];
+  const totalGenuine = L.count[n] - L.count[0] - (L.fraudCount[n] - L.fraudCount[0]);
+  const profit =
+    c.margin * aGA - aFA +
+    c.margin * sGA * (1 - c.dropoff) - sFA * c.leak - c.stepUp * sPay +
+    c.margin * rGA * (1 - c.reviewWrong) - rFA * (1 - c.reviewCatch) - c.review * rPay;
+  const chargebacks = aFraud + sFraud * c.leak + rFraud * (1 - c.reviewCatch);
+  const completedGenuine = aPay - aFraud + (sPay - sFraud) * (1 - c.dropoff) + (rPay - rFraud) * (1 - c.reviewWrong);
+  const completed = completedGenuine + chargebacks;
+  out[0] = profit;
+  out[1] = completed > 0 ? (chargebacks / completed) * 1e4 : 0;
+  out[2] = totalGenuine > 0 ? completedGenuine / totalGenuine : 1;
+}
+
 export function evaluate(L: Ledger, cuts: Cuts, c: RouterCosts): Outcome4 {
   const i1 = lowerBound(L.p, cuts.t1);
   const i2 = Math.max(i1, lowerBound(L.p, cuts.t2));
@@ -151,37 +183,68 @@ function cutAt(L: Ledger, i: number): number {
  */
 export function optimise(L: Ledger, c: RouterCosts, limits: Limits4, steps = 110): Optimum {
   const cand = candidates(L.n, steps);
-  let best: { o: Outcome4; at: [number, number, number] } | null = null;
-  let fewest: { o: Outcome4; at: [number, number, number] } | null = null;
-  const pts: { bps: number; profit: number; at: [number, number, number] }[] = [];
+  const m = cand.length;
+  // Every policy that meets the approval floor is kept as three typed-array entries, not an object each.
+  const total = (m * (m + 1) * (m + 2)) / 6;
+  const ptBps = new Float64Array(total);
+  const ptProfit = new Float64Array(total);
+  const ptAt = new Int32Array(total * 3);
+  let kept = 0;
+  const out = new Float64Array(3);
+  let best = -1; // index into the kept arrays of the most profitable policy inside both limits
+  let bestProfit = -Infinity;
+  let fewestAt: [number, number, number] | null = null;
+  let fProfit = 0;
+  let fBps = 0;
+  let fApproval = 0;
   let tried = 0;
-  for (let x = 0; x < cand.length; x++) {
-    for (let y = x; y < cand.length; y++) {
-      for (let z = y; z < cand.length; z++) {
-        const o = evaluateAt(L, cand[x], cand[y], cand[z], c);
+  for (let x = 0; x < m; x++) {
+    for (let y = x; y < m; y++) {
+      for (let z = y; z < m; z++) {
+        priceAt(L, cand[x], cand[y], cand[z], c, out);
         tried++;
-        if (o.approval >= limits.minApproval) pts.push({ bps: o.chargebackBps, profit: o.profit, at: [cand[x], cand[y], cand[z]] });
-        const ok = o.approval >= limits.minApproval;
-        const fOk = fewest !== null && fewest.o.approval >= limits.minApproval;
-        const better = !fewest || (ok && !fOk) || (ok === fOk && (ok ? o.chargebackBps < fewest.o.chargebackBps || (o.chargebackBps === fewest.o.chargebackBps && o.profit > fewest.o.profit) : o.approval > fewest.o.approval));
-        if (better) fewest = { o, at: [cand[x], cand[y], cand[z]] };
-        if (o.chargebackBps <= limits.maxBps && o.approval >= limits.minApproval && (!best || o.profit > best.o.profit)) best = { o, at: [cand[x], cand[y], cand[z]] };
+        const profit = out[0];
+        const bps = out[1];
+        const approval = out[2];
+        const ok = approval >= limits.minApproval;
+        if (ok) {
+          ptBps[kept] = bps;
+          ptProfit[kept] = profit;
+          ptAt[kept * 3] = cand[x];
+          ptAt[kept * 3 + 1] = cand[y];
+          ptAt[kept * 3 + 2] = cand[z];
+          if (bps <= limits.maxBps && profit > bestProfit) {
+            best = kept;
+            bestProfit = profit;
+          }
+          kept++;
+        }
+        const fOk = fewestAt !== null && fApproval >= limits.minApproval;
+        const better = !fewestAt || (ok && !fOk) || (ok === fOk && (ok ? bps < fBps || (bps === fBps && profit > fProfit) : approval > fApproval));
+        if (better) {
+          fewestAt = [cand[x], cand[y], cand[z]];
+          fProfit = profit;
+          fBps = bps;
+          fApproval = approval;
+        }
       }
     }
   }
-  const pick = best ?? fewest!;
-  const cuts = { t1: cutAt(L, pick.at[0]), t2: cutAt(L, pick.at[1]), t3: cutAt(L, pick.at[2]) };
+  const at: [number, number, number] = best >= 0 ? [ptAt[best * 3], ptAt[best * 3 + 1], ptAt[best * 3 + 2]] : fewestAt!;
+  const cuts = { t1: cutAt(L, at[0]), t2: cutAt(L, at[1]), t3: cutAt(L, at[2]) };
   // Frontier: sweeping chargeback rate upwards, keep each policy that beats every cleaner one.
-  pts.sort((a, b) => a.bps - b.bps || b.profit - a.profit);
+  const order = new Uint32Array(kept);
+  for (let i = 0; i < kept; i++) order[i] = i;
+  order.sort((a, b) => ptBps[a] - ptBps[b] || ptProfit[b] - ptProfit[a]);
   const frontier: Frontier = [];
   let top = -Infinity;
-  for (const p of pts) {
-    if (p.profit > top) {
-      top = p.profit;
-      frontier.push({ bps: p.bps, profit: p.profit, cuts: { t1: cutAt(L, p.at[0]), t2: cutAt(L, p.at[1]), t3: cutAt(L, p.at[2]) } });
+  for (const i of order) {
+    if (ptProfit[i] > top) {
+      top = ptProfit[i];
+      frontier.push({ bps: ptBps[i], profit: ptProfit[i], cuts: { t1: cutAt(L, ptAt[i * 3]), t2: cutAt(L, ptAt[i * 3 + 1]), t3: cutAt(L, ptAt[i * 3 + 2]) } });
     }
   }
-  return { cuts, outcome: evaluate(L, cuts, c), feasible: best !== null, frontier, tried };
+  return { cuts, outcome: evaluate(L, cuts, c), feasible: best >= 0, frontier, tried };
 }
 
 /** Reference policies priced on the same ledger. */

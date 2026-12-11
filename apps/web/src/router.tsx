@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { DEFAULT_LIMITS4, DEFAULT_ROUTER_COSTS, approveAll, buildLedger, evaluate, fromBp, optimise, toBp, type Cuts, type Ledger, type Optimum, type Outcome4, type RouteSettings, type RouterCosts } from "./engine/evPolicyOptimizer";
-import { loadModel, type BrowserModel } from "./engine/gbdtScorer";
+import { DEFAULT_LIMITS4, DEFAULT_ROUTER_COSTS, approveAll, buildLedger, evaluate, fromBp, optimise, toBp, type Cuts, type Ledger, type Optimum, type Outcome4, type Row as LedgerRow, type RouteSettings, type RouterCosts } from "./engine/evPolicyOptimizer";
+import { loadModel } from "./engine/gbdtScorer";
 import { moneyFormat, niceStep, rateBetween, type Rates } from "./engine/money";
 import { buildLedgerRows } from "./engine/stream";
 import { Inline, MoneyCtx, pct, useMoney, useNear, type Money } from "./ui";
@@ -8,21 +8,44 @@ import { Inline, MoneyCtx, pct, useMoney, useNear, type Money } from "./ui";
 const bpText = (bp: number) => `${(bp / 100).toFixed(2)}%`;
 const per10k = (v: number) => (v < 10 ? v.toFixed(1) : Math.round(v).toLocaleString("en"));
 
-type Built = { L: Ledger; n: number; fraud: number; model: BrowserModel };
+type Built = { L: Ledger; n: number; fraud: number; model: { thresholds: { review: number; block: number } } };
 
-/** The four-zone router priced on a simulated history the model never saw. */
-export function RouterModule({ rates, view, route, setRoute }: { rates: Rates | null; view: string; route: RouteSettings | null; setRoute: (r: RouteSettings) => void }) {
+/** A file's own payments, priced as four zones: probabilities, amounts and labels, in the file's currency. */
+export type Source = { rows: readonly LedgerRow[]; currency: string; lines: { review: number; block: number } };
+
+/**
+ * The four-zone router. Alone, it prices a simulated history the model never saw. Given a `source`, it
+ * prices that file instead, with the costs in the file's currency and its own two lines as the comparison.
+ */
+export function RouterModule({ rates, view, route: routeIn, setRoute: setRouteIn, source }: { rates: Rates | null; view: string; route?: RouteSettings | null; setRoute?: (r: RouteSettings) => void; source?: Source }) {
   const [built, setBuilt] = useState<Built | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [opt, setOpt] = useState<Optimum | null>(null);
   const [busy, setBusy] = useState(false);
-  const k = rateBetween(rates, "INR", view);
+  // On a file, the settings stay on the page: the link carries the simulated router's own.
+  const [localRoute, setLocalRoute] = useState<RouteSettings | null>(null);
+  const route = source ? localRoute : routeIn ?? null;
+  const setRoute = source ? setLocalRoute : setRouteIn!;
+  const currency = source?.currency ?? "INR";
+  const k = rateBetween(rates, currency, view);
+  // The default costs are written in rupees; on a file they are converted to its currency.
+  const defaults = useMemo<RouterCosts>(() => {
+    const c = rateBetween(rates, "INR", currency);
+    return source ? { ...DEFAULT_ROUTER_COSTS, review: DEFAULT_ROUTER_COSTS.review * c, stepUp: DEFAULT_ROUTER_COSTS.stepUp * c } : DEFAULT_ROUTER_COSTS;
+  }, [rates, currency, source]);
   const money = useMemo<Money>(() => ({ view, k, fmt: moneyFormat(view) }), [view, k]);
 
   const [wait, near] = useNear<HTMLDivElement>();
   useEffect(() => {
     if (!near) return;
     let alive = true;
+    if (source) {
+      const id = setTimeout(() => alive && setBuilt({ L: buildLedger(source.rows), n: source.rows.length, fraud: source.rows.reduce((a, r) => a + r.fraud, 0), model: { thresholds: source.lines } }), 30);
+      return () => {
+        alive = false;
+        clearTimeout(id);
+      };
+    }
     loadModel()
       .then((model) => {
         setTimeout(() => {
@@ -35,9 +58,9 @@ export function RouterModule({ rates, view, route, setRoute }: { rates: Rates | 
     return () => {
       alive = false;
     };
-  }, [near]);
+  }, [near, source]);
 
-  const costs = route?.costs ?? DEFAULT_ROUTER_COSTS;
+  const costs = route?.costs ?? defaults;
   const limits = useMemo(() => ({ maxBps: route?.maxBps ?? DEFAULT_LIMITS4.maxBps, minApproval: route?.minApproval ?? DEFAULT_LIMITS4.minApproval }), [route?.maxBps, route?.minApproval]);
 
   // The search is exact and takes a moment, so it waits for the settings to settle.
@@ -60,7 +83,7 @@ export function RouterModule({ rates, view, route, setRoute }: { rates: Rates | 
   if (!built || !cuts || !o || !base || !model)
     return (
       <div ref={wait}>
-        <p className="text-smoke">{near ? "Pricing four days of payments." : "Prices four days of payments when it scrolls into view."}</p>
+        <p className="text-smoke">{near ? (source ? "Pricing your payments." : "Pricing four days of payments.") : "Prices the payments when it scrolls into view."}</p>
       </div>
     );
 
@@ -149,7 +172,7 @@ export function RouterModule({ rates, view, route, setRoute }: { rates: Rates | 
         </thead>
         <tbody>
           <Row name="Approve everything" o={base} />
-          <Row name="The model's two lines" o={model} />
+          <Row name={source ? "Your two lines" : "The model's two lines"} o={model} />
           <Row name="Yours" o={o} strong />
           {optimal && <Row name={busy ? "Best within the limits…" : opt?.feasible ? "Best within the limits" : "Fewest chargebacks"} o={optimal} />}
         </tbody>
@@ -159,7 +182,7 @@ export function RouterModule({ rates, view, route, setRoute }: { rates: Rates | 
       {opt && <Frontier opt={opt} here={o} cap={limits.maxBps} />}
 
       <p className="mt-8 max-w-2xl text-[13px] text-smoke">
-        {built.n.toLocaleString("en")} simulated card payments in rupees over four days, {built.fraud.toLocaleString("en")} of them fraud, from a different generator seed than the one the model learned from. Priced in expectation. Assumed, not measured: a step-up lets{" "}
+        {source ? <>{built.n.toLocaleString("en")} payments from this file, {built.fraud.toLocaleString("en")} of them fraud, in {currency}. Fraud is the file's own label.</> : <>{built.n.toLocaleString("en")} simulated card payments in rupees over four days, {built.fraud.toLocaleString("en")} of them fraud, from a different generator seed than the one the model learned from.</>} Priced in expectation. Assumed, not measured: a step-up lets{" "}
         {Math.round(costs.leak * 100)}% of fraud through; a review catches {Math.round(costs.reviewCatch * 100)}% of fraud and wrongly declines {Math.round(costs.reviewWrong * 100)}% of genuine payments. Chargebacks count fraud that got through, per ten thousand completed payments.
       </p>
     </MoneyCtx.Provider>

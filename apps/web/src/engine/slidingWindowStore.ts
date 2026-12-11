@@ -6,12 +6,19 @@
  *
  * Signals describe the moment before a payment is recorded. Recording the same id twice does
  * nothing, so a network retry cannot inflate a velocity count.
+ *
+ * State is bounded: about once an hour of stream time, everything older than the longest window plus
+ * a day's margin is dropped (idle cards, devices, merchants, near-cap counters, and payment ids, so a
+ * retry more than eight days late would count again). Signals for payments inside the windows do not
+ * change when state is dropped.
  */
 import { haversineKm } from "@fraudlens/core";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
+/** The longest window is 7 days; a day more is kept for payments that arrive slightly out of order. */
+const KEEP = 8 * DAY;
 
 /** The amount a payment must stay under to avoid a report, in rupees, and the band just below it that structuring uses. */
 export const REPORTING_CAP = 50_000;
@@ -81,26 +88,57 @@ export class SlidingWindowStore {
   private cards = new Map<string, CardState>();
   private devices = new Map<string, Map<string, number>>();
   private platform: Ring = { ts: [], head: 0 };
-  private seen = new Set<string>();
+  private seen = new Map<string, number>();
+  private lastSweep = 0;
   private near = new Map<string, number[]>();
   private merchants = new Map<string, { ts: number[]; card: string[]; head: number }>();
   /** Latest timestamp recorded, so signals for an out-of-order payment still read forwards. */
   private clock = 0;
+
+  /** @param options `sweep: false` keeps everything forever, which tests use as the reference. */
+  constructor(private options: { sweep?: boolean } = {}) {}
 
   /** Whether this payment id was already recorded. */
   has(id: string) {
     return this.seen.has(id);
   }
 
+  /** Payment ids currently remembered. */
   get size() {
     return this.seen.size;
+  }
+
+  /** How much is held, by kind. */
+  held() {
+    let near = 0;
+    for (const a of this.near.values()) near += a.length;
+    return { ids: this.seen.size, cards: this.cards.size, devices: this.devices.size, near, merchants: this.merchants.size, platform: this.platform.ts.length - this.platform.head };
+  }
+
+  /** Drops what no window can read any more. */
+  private sweep() {
+    const cutoff = this.clock - KEEP;
+    this.lastSweep = this.clock;
+    for (const [id, ts] of this.seen) if (ts < cutoff) this.seen.delete(id);
+    for (const [id, c] of this.cards) if (c.ev[c.ev.length - 1].ts < cutoff) this.cards.delete(id);
+    for (const [id, d] of this.devices) {
+      for (const [card, ts] of d) if (ts < cutoff) d.delete(card);
+      if (!d.size) this.devices.delete(id);
+    }
+    for (const [key, ts] of this.near) {
+      const keep = ts.filter((t) => t >= cutoff);
+      if (keep.length) this.near.set(key, keep);
+      else this.near.delete(key);
+    }
+    for (const [id, m] of this.merchants) if (m.ts[m.ts.length - 1] < cutoff) this.merchants.delete(id);
   }
 
   /** Records a payment. Returns false, changing nothing, if its id was recorded before. */
   record(e: Event): boolean {
     if (this.seen.has(e.id)) return false;
-    this.seen.add(e.id);
+    this.seen.set(e.id, e.ts);
     this.clock = Math.max(this.clock, e.ts);
+    if (this.options.sweep !== false && this.clock - this.lastSweep >= HOUR) this.sweep();
     let c = this.cards.get(e.cardId);
     if (!c) this.cards.set(e.cardId, (c = { ev: [], head: 0 }));
     c.ev.push(e);

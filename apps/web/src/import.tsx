@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import type { Table } from "./engine/csv";
 import type { Dataset } from "./engine/dataset";
-import { xlsxToTable } from "./engine/xlsx";
+import { xlsxInWorker } from "./engine/xlsxClient";
 import { currencyList, type Rates } from "./engine/money";
 import { buildDataset, FIELD_LABEL, guessMapping, REQUIRED, TEMPLATE, type Field, type Mapping } from "./engine/mapping";
 
@@ -64,7 +64,7 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
     }
     try {
       setBusy(`Reading ${f.name}…`);
-      const t = /\.xlsx$/i.test(f.name) ? await xlsxToTable(await f.arrayBuffer()) : await parseInWorker(await f.text());
+      const t = /\.xlsx$/i.test(f.name) ? await xlsxInWorker(await f.arrayBuffer()) : await parseInWorker(await f.text());
       setMap(recall(t.header) ?? guessMapping(t.header));
       setTable({ t, name: f.name });
     } catch (e) {

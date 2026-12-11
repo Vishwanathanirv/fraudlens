@@ -20,7 +20,7 @@ import { cheapest, DEFAULT_COSTS, DEFAULT_STAFFING, evaluate, type Costs, type O
 import { dimensions, segment, type Dimension } from "./engine/segments";
 import { Import } from "./import";
 import { LiveModule } from "./live";
-import { RouterModule } from "./router";
+import { RouterModule, type Source } from "./router";
 import { RigorModule } from "./rigor";
 import { ORDER_LABEL, queueOrders } from "./engine/queueOrder";
 import { currentOf, currentOutcome, readDecisions, withoutBlocked } from "./engine/current";
@@ -521,6 +521,30 @@ function Cases({ d, model, o }: { d: Dataset; model: string; o: Outcome }) {
   );
 }
 
+/** A step-up zone between approve and review, priced on this file: only when the score is a probability. */
+function StepUp({ d, model, th, rates, view }: { d: Dataset; model: string; th: Thresholds; rates: Rates | null; view: string }) {
+  const prob = d.probabilities[model];
+  const source = useMemo<Source | null>(() => {
+    if (!prob) return null;
+    const sc = d.score[model];
+    return { rows: sc.map((p, i) => ({ p, amount: d.amount[i], fraud: d.fraud[i] })), currency: d.currency, lines: { review: th.review, block: th.block } };
+    // The two lines are only the comparison row, so moving them above must not re-price everything.
+  }, [d, model, prob]);
+  return (
+    <div className="mt-24 border-t border-rule pt-16" id="stepup">
+      <p className="eyebrow">Step-up</p>
+      <h3 className="mt-4 max-w-[26ch] font-serif text-[clamp(1.5rem,2.8vw,2.1rem)] leading-[1.08]">Ask before you decline.</h3>
+      <div className="mt-10">
+        {source ? (
+          <RouterModule key={`${d.name}-${d.t.length}-${model}`} rates={rates} view={view} source={source} />
+        ) : (
+          <p className="max-w-2xl text-[15px] text-ash">A step-up zone needs a score between 0 and 1. This file's score is on another scale, so only block and review are priced.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** The policy the team runs today against the one chosen below, priced the same way. */
 function Baseline({ d, model, costs, staffing, o, lines, setLines, th, blocked, censor, setCensor }: { d: Dataset; model: string; costs: Costs; staffing: Staffing; o: Outcome; lines: Thresholds | null; setLines: (t: Thresholds | null) => void; th: Thresholds; blocked: number; censor: boolean; setCensor: (v: boolean) => void }) {
   const m = useMoney();
@@ -858,6 +882,7 @@ function App() {
 
           <Section id="thresholds" kicker="Thresholds" title="Where to draw the lines.">
             <ThresholdsModule d={d} model={model} th={th} setTh={setTh} costs={costs} setCosts={setCosts} staffing={staffing} o={o} force={force} />
+            <StepUp d={d} model={model} th={th} rates={rates} view={shown} />
           </Section>
 
           <Section id="staffing" kicker="Staffing" title="Can the team keep up?">
