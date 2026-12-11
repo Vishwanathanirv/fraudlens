@@ -21,7 +21,8 @@ import { stability as stabilityOf } from "./engine/stability";
 import { CalibrationModule, CompareModule, DriftModule, MaturityModule, MonitorModule, RulesModule } from "./operations";
 import { canShow, currencyList, loadRates, moneyFormat, niceStep, rateBetween, type Rates } from "./engine/money";
 import { cheapest, DEFAULT_COSTS, DEFAULT_STAFFING, evaluate, type Costs, type Outcome, type Staffing, type Thresholds } from "./engine/policy";
-import { dimensions, segment, type Dimension } from "./engine/segments";
+import { dimensions, netSaved, segment, type Dimension } from "./engine/segments";
+import { gains, marginal, regret, type Step } from "./engine/regret";
 import { Import } from "./import";
 import { LiveModule } from "./live";
 import { RouterModule, type Source } from "./router";
@@ -326,14 +327,16 @@ function StaffingModule({ d, model, th, costs, staffing, setStaffing, o, force }
 
 /* ───────────── segments */
 
-function SegmentsModule({ d, o }: { d: Dataset; o: Outcome }) {
+function SegmentsModule({ d, o, model, costs, hours }: { d: Dataset; o: Outcome; model: string; costs: Costs; hours?: Staffing["hours"] }) {
   const m = useMoney();
-  const dims = dimensions(d);
-  const [dim, setDim] = useState<Dimension["id"]>("amount");
-  const rows = useMemo(() => segment(d, dim, o), [d, dim, o]);
+  const dims = dimensions(d, hours);
+  const [picked, setDim] = useState<Dimension["id"]>("amount");
+  // A tab that is no longer offered (hours switched off, a new file) falls back to amount.
+  const dim = dims.some((x) => x.id === picked) ? picked : "amount";
+  const rows = useMemo(() => segment(d, dim, o, 30, hours), [d, dim, o, hours]);
   const totalFraud = rows.reduce((n, r) => n + r.fraudAmt, 0) || 1;
   const label = (r: (typeof rows)[number]) => {
-    if (dim === "amount" && r.range) return Number.isFinite(r.range[1]) ? `${m.fmt(r.range[0] * m.k)}–${m.fmt(r.range[1] * m.k)}` : `${m.fmt(r.range[0] * m.k)}+`;
+    if ((dim === "amount" || dim === "quartile") && r.range) return Number.isFinite(r.range[1]) ? `${m.fmt(r.range[0] * m.k)}–${m.fmt(r.range[1] * m.k)}` : `${m.fmt(r.range[0] * m.k)}+`;
     if (dim === "hour") return `${r.key}:00`;
     return r.key;
   };
@@ -355,7 +358,8 @@ function SegmentsModule({ d, o }: { d: Dataset; o: Outcome }) {
               <th className="pb-3 text-right font-normal">Fraud rate</th>
               <th className="pb-3 pl-6 font-normal">Fraud</th>
               <th className="pb-3 text-right font-normal">Stopped</th>
-              <th className="pb-3 text-right font-normal">Declined</th>
+              <th className="pb-3 text-right font-normal">Genuine declined</th>
+              <th className="pb-3 text-right font-normal">Saved</th>
             </tr>
           </thead>
           <tbody>
@@ -373,13 +377,127 @@ function SegmentsModule({ d, o }: { d: Dataset; o: Outcome }) {
                   </span>
                 </td>
                 <td className="figure py-3 text-right text-stopped">{r.fraudAmt ? pct(r.stoppedAmt / r.fraudAmt, 0) : "—"}</td>
-                <td className="figure py-3 text-right text-ash">{r.falseDeclines.toLocaleString("en")}</td>
+                <td className="figure py-3 text-right text-ash">
+                  {r.falseDeclines.toLocaleString("en")} · {r.genuine ? pct(r.falseDeclines / r.genuine, r.falseDeclines / r.genuine < 0.01 ? 2 : 1) : "—"}
+                </td>
+                <td className={`figure py-3 text-right ${netSaved(r, costs) < 0 ? "text-lost" : "text-bone"}`}>{m.fmt(netSaved(r, costs) * m.k)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
       {dim === "hour" && <p className="mt-6 text-[13px] text-smoke">{d.timeKind === "elapsed" ? "Hours from the start of the capture." : "UTC."}</p>}
+      {dim === "quartile" && <p className="mt-6 text-[13px] text-smoke">Four groups of nearly equal size, cut by amount, so a skewed file never has an empty band. Payments with exactly the same amount stay together, so the groups can differ a little.</p>}
+      {dim === "weekday" && <p className="mt-6 text-[13px] text-smoke">Saturday and Sunday, UTC.</p>}
+      {dim === "shift" && <p className="mt-6 text-[13px] text-smoke">By the team hours set under Staffing. Fraud that lands off shift can only be reviewed once the team is back.</p>}
+      <p className="mt-6 max-w-2xl text-[13px] text-smoke">Saved: fraud stopped, less the fraud let through, the reviews done and the genuine payments declined, each at the costs set above. Genuine declined: how many, and their share of the genuine payments here.</p>
+      <Lift d={d} model={model} />
+    </div>
+  );
+}
+
+/** Where the fraud sits when payments are ranked by score: how much of it the top few tenths hold. */
+function Lift({ d, model }: { d: Dataset; model: string }) {
+  const g = useMemo(() => gains(d, model), [d, model]);
+  if (!g) return null;
+  const W = 440;
+  const H = 320;
+  const pad = { l: 48, r: 14, t: 14, b: 40 };
+  const x = (v: number) => pad.l + v * (W - pad.l - pad.r);
+  const y = (v: number) => H - pad.b - v * (H - pad.t - pad.b);
+  const n = d.t.length;
+  const pts = [[0, 0], ...g.deciles.map((c) => [c.cumPayments / n, c.gain])];
+  const top = g.deciles[0];
+  return (
+    <div className="mt-20 border-t border-rule pt-14">
+      <p className="max-w-3xl font-serif text-[clamp(1.4rem,2.4vw,1.9rem)] leading-snug">
+        The top tenth of scores holds {pct(top.gain, 0)} of the fraud: <span className="text-stopped">{g.liftTop.toFixed(1)} times</span> what picking at random would find.
+      </p>
+      <figure className="mt-10 max-w-md">
+        <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" role="img" aria-label="Share of fraud found against share of payments, ranked by score">
+          {[0, 0.25, 0.5, 0.75, 1].map((t) => (
+            <g key={t}>
+              <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="var(--rule-soft)" />
+              <text x={pad.l - 8} y={y(t) + 4} textAnchor="end" fontSize="11" fill="var(--smoke)" fontFamily="var(--mono)">
+                {Math.round(t * 100)}%
+              </text>
+              <text x={x(t)} y={H - pad.b + 18} textAnchor="middle" fontSize="11" fill="var(--smoke)" fontFamily="var(--mono)">
+                {Math.round(t * 100)}%
+              </text>
+            </g>
+          ))}
+          <line x1={x(0)} y1={y(0)} x2={x(1)} y2={y(1)} stroke="var(--smoke)" strokeDasharray="4 5" />
+          <polyline fill="none" stroke="var(--stopped)" strokeWidth={2} points={pts.map(([a, b]) => `${x(a)},${y(b)}`).join(" ")} />
+          {pts.slice(1).map(([a, b], i) => (
+            <circle key={i} cx={x(a)} cy={y(b)} r={3} fill="var(--bone)" />
+          ))}
+          <text x={W - pad.r} y={H - 6} textAnchor="end" fontSize="11" fill="var(--smoke)" fontFamily="var(--mono)">
+            payments, riskiest first
+          </text>
+          <text x={pad.l + 8} y={pad.t + 14} fontSize="11" fill="var(--smoke)" fontFamily="var(--mono)">
+            fraud found
+          </text>
+        </svg>
+        <figcaption className="mt-3 text-[13px] text-ash">Ten equal groups by score. The dashed line is random: ten percent of payments finds ten percent of the fraud.</figcaption>
+      </figure>
+    </div>
+  );
+}
+
+/** What the policy gets right and wrong, in payments and money, and what a small move of the block line would change. */
+function Regret({ d, model, th, costs, staffing, o, force }: { d: Dataset; model: string; th: Thresholds; costs: Costs; staffing: Staffing; o: Outcome; force?: Uint8Array }) {
+  const m = useMoney();
+  const r = useMemo(() => regret(d, o, costs), [d, o, costs]);
+  const mg = useMemo(() => marginal(d, model, th, costs, staffing, o, force), [d, model, th, costs, staffing, o, force]);
+  const prob = d.probabilities[model];
+  const n = (v: number) => v.toLocaleString("en");
+  const move = (s: Step | null, name: string) => {
+    if (!s) return null;
+    const lost = Math.abs(s.dFraudCost) < 0.005 ? null : s.dFraudCost < 0 ? `${m.fmt(-s.dFraudCost * m.k)} less lost` : `${m.fmt(s.dFraudCost * m.k)} more lost`;
+    const fraud = s.dFraudStopped === 0 ? "no change in fraud stopped" : `${n(Math.abs(s.dFraudStopped))} ${s.dFraudStopped > 0 ? "more" : "fewer"} fraud stopped${lost ? ` (${lost})` : ""}`;
+    const dc = Math.abs(s.dDeclineCost) < 0.005 ? null : s.dDeclineCost > 0 ? `${m.fmt(s.dDeclineCost * m.k)} more` : `${m.fmt(-s.dDeclineCost * m.k)} less`;
+    const declines = s.dGenuineBlocked === 0 ? "no change in genuine declined" : `${n(Math.abs(s.dGenuineBlocked))} ${s.dGenuineBlocked > 0 ? "more" : "fewer"} genuine declined${dc ? ` (${dc})` : ""}`;
+    const reviews = Math.abs(s.dReviewCost) < 0.005 ? "" : `; reviews ${s.dReviewCost > 0 ? "cost" : "save"} ${m.fmt(Math.abs(s.dReviewCost) * m.k)}`;
+    const net = s.dTotal;
+    return (
+      <li key={name} className="leading-[1.8]">
+        {name} to <span className="figure text-bone">{fmtScore(s.block, prob)}</span>: {fraud}; {declines}
+        {reviews}.{" "}
+        {Math.abs(net) < 0.005 * Math.max(1, o.cost.total) ? "About the same overall." : net < 0 ? <span className="text-stopped">{m.fmt(-net * m.k)} cheaper overall.</span> : <span className="text-declined">{m.fmt(net * m.k)} dearer overall.</span>}
+      </li>
+    );
+  };
+  const cell = (tone: string, title: string, big: string, note: React.ReactNode) => (
+    <div className="border-t border-rule-soft py-6 pr-6">
+      <p className="eyebrow">{title}</p>
+      <p className={`mt-3 text-[1.5rem] leading-none ${tone}`}>{big}</p>
+      <p className="mt-2 text-[14px] text-ash">{note}</p>
+    </div>
+  );
+  return (
+    <div className="mt-24 border-t border-rule pt-16" id="regret">
+      <p className="eyebrow">Regret</p>
+      <h3 className="mt-4 max-w-[26ch] font-serif text-[clamp(1.5rem,2.8vw,2.1rem)] leading-[1.08]">What the policy gets wrong, in money.</h3>
+      <div className="mt-10 grid max-w-3xl gap-x-10 sm:grid-cols-2">
+        {cell("text-stopped", "Fraud stopped", m.fmt(r.fraudStopped.saved * m.k), `${n(r.fraudStopped.payments)} payments, ${m.fmt(r.fraudStopped.amount * m.k)} of fraud`)}
+        {cell("text-lost", "Fraud let through", m.fmt(r.fraudMissed.cost * m.k), `${n(r.fraudMissed.payments)} payments, ${m.fmt(r.fraudMissed.amount * m.k)} of fraud${r.fraudMissed.timedOutInReview ? `; ${n(r.fraudMissed.timedOutInReview)} of them in reviews that timed out` : ""}`)}
+        {cell("text-declined", "Genuine customers stopped", m.fmt(r.genuineStopped.cost * m.k), `${n(r.genuineStopped.blocked)} declined (${m.fmt(r.genuineStopped.declineCost * m.k)}), ${n(r.genuineStopped.reviewed)} reviewed (${m.fmt(r.genuineStopped.reviewCost * m.k)})`)}
+        {cell("text-bone", "Genuine customers passed", n(r.genuinePassed.payments), `${m.fmt(r.genuinePassed.amount * m.k)} of sales, no cost`)}
+      </div>
+      <p className="mt-4 max-w-3xl text-[13px] text-smoke">
+        Fraud is valued at {costs.fraudMultiple}× its amount. Total cost is the fraud let through, {m.fmt(r.fraudMissed.cost * m.k)}, plus the genuine payments declined, {m.fmt(r.genuineStopped.declineCost * m.k)}, plus every review done, {m.fmt(r.reviewsCost * m.k)} ({n(r.reviewsDone)} reviews, on fraud and genuine alike): {m.fmt(o.cost.total * m.k)}.
+      </p>
+      {mg ? (
+        <div className="mt-12 max-w-3xl">
+          <p className="eyebrow">If the block line moved by {fmtScore(mg.delta, prob)}</p>
+          <ul className="mt-4 space-y-3 text-[15px]">
+            {move(mg.tighter, "Lower, blocking more,")}
+            {move(mg.looser, "Higher, blocking less,")}
+          </ul>
+        </div>
+      ) : (
+        <p className="mt-10 max-w-3xl text-[14px] text-smoke">The block line is off, so there is nothing to move.</p>
+      )}
     </div>
   );
 }
@@ -937,6 +1055,7 @@ function App() {
 
           <Section id="thresholds" kicker="Thresholds" title="Where to draw the lines.">
             <ThresholdsModule d={d} model={model} th={th} setTh={setTh} costs={costs} setCosts={setCosts} staffing={staffing} o={o} force={force} />
+            <Regret d={d} model={model} th={th} costs={costs} staffing={staffing} o={o} force={force} />
             <StepUp d={d} model={model} th={th} rates={rates} view={shown} />
           </Section>
 
@@ -945,7 +1064,7 @@ function App() {
           </Section>
 
           <Section id="segments" kicker="Segments" title="Where the fraud is.">
-            <SegmentsModule d={d} o={o} />
+            <SegmentsModule d={d} o={o} model={model} costs={costs} hours={staffing.hours} />
           </Section>
 
           <Section id="cases" kicker="Cases" title="Everything the policy touched.">
