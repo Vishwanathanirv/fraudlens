@@ -222,6 +222,24 @@ export function evaluate(d: Dataset, model: string, th: Thresholds, costs: Costs
  * judged separately, under Staffing). Searches cut points over the ranked payments, with prefix sums,
  * so it stays fast on millions of rows. `maxReviews` caps the review band at what the team can handle.
  */
+/**
+ * The highest `keep` scores that are below `top`, highest first. What a plain filter, sort and slice gives, without a
+ * comparator sort of every payment: a native sort of a typed copy is several times faster on a large file.
+ */
+export function scoresBelow(score: ArrayLike<number>, top: number, keep: number): number[] {
+  const sorted = Float64Array.from(score as ArrayLike<number> as number[]).sort();
+  let lo = 0;
+  let hi = sorted.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (sorted[mid] < top) lo = mid + 1;
+    else hi = mid;
+  }
+  const out: number[] = [];
+  for (let i = lo - 1; i >= 0 && out.length < keep; i--) out.push(sorted[i]);
+  return out;
+}
+
 export function cheapest(d: Dataset, model: string, costs: Costs, maxReviews = Infinity): Thresholds {
   const score = d.score[model];
   const order = score.map((_, i) => i).sort((a, b) => score[b] - score[a]);

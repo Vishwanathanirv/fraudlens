@@ -28,7 +28,10 @@ export function splitLine(line: string, sep: string): string[] {
   return out;
 }
 
-export function parseTable(text: string): Table {
+/** How often a long job reports how far it has got. */
+export const PROGRESS_EVERY = 10_000;
+
+export function parseTable(text: string, onProgress?: (done: number, total: number) => void): Table {
   const clean = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const lines = clean.split(/\r?\n/);
   let first = 0;
@@ -37,7 +40,12 @@ export function parseTable(text: string): Table {
   const delimiter = detectDelimiter(lines[first]);
   const header = splitLine(lines[first], delimiter);
   const rows: string[][] = [];
-  for (let i = first + 1; i < lines.length; i++) if (lines[i].trim()) rows.push(splitLine(lines[i], delimiter));
+  const total = lines.length - first - 1;
+  for (let i = first + 1; i < lines.length; i++) {
+    if (lines[i].trim()) rows.push(splitLine(lines[i], delimiter));
+    if (onProgress && (i - first) % PROGRESS_EVERY === 0) onProgress(i - first, total);
+  }
+  onProgress?.(total, total);
   if (!rows.length) throw new Error("The file has a header but no rows.");
   return { header, rows, delimiter };
 }

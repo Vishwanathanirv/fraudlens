@@ -1,4 +1,4 @@
-import { StrictMode, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { StrictMode, useDeferredValue, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@fontsource/instrument-serif/400.css";
 import "@fontsource-variable/hanken-grotesk";
@@ -20,10 +20,11 @@ import { drift as driftOf } from "./engine/drift";
 import { stability as stabilityOf } from "./engine/stability";
 import { CalibrationModule, CompareModule, DriftModule, MaturityModule, MonitorModule, RulesModule } from "./operations";
 import { canShow, currencyList, loadRates, moneyFormat, niceStep, rateBetween, type Rates } from "./engine/money";
-import { cheapest, DEFAULT_COSTS, DEFAULT_STAFFING, evaluate, type Costs, type Outcome, type Staffing, type Thresholds } from "./engine/policy";
+import { cheapest, scoresBelow, DEFAULT_COSTS, DEFAULT_STAFFING, evaluate, type Costs, type Outcome, type Staffing, type Thresholds } from "./engine/policy";
 import { dimensions, netSaved, segment, type Dimension } from "./engine/segments";
 import { gains, marginal, regret, type Step } from "./engine/regret";
 import { SharedCasePage } from "./sharedCase";
+import { isBig } from "./engine/limits";
 import { caseToken, decodeCase, type SharedCase } from "./engine/caseLink";
 import { changes, delta, figures, pin, valid, type Settings as PolicySettings, type Snapshot } from "./engine/snapshot";
 import { Import } from "./import";
@@ -157,7 +158,7 @@ function ThresholdsModule({ d, model, th, setTh, costs, setCosts, staffing, o, f
   // Total cost as the review line moves: with every review done, and with the team you have.
   const curve = useMemo(() => {
     const top = Number.isFinite(th.block) ? th.block : range[1] + 1;
-    const below = [...sc].filter((v) => v < top).sort((a, b) => b - a).slice(0, Math.max(50, Math.floor(sc.length * 0.05)));
+    const below = scoresBelow(sc, top, Math.max(50, Math.floor(sc.length * 0.05)));
     const picks = Array.from({ length: 15 }, (_, j) => below[Math.min(below.length - 1, Math.max(0, Math.floor(Math.pow(below.length, j / 14)) - 1))]).filter((v) => v !== undefined);
     const points = [...new Set([top, ...picks, th.review])].sort((a, b) => b - a);
     const ample: Staffing = { ...staffing, analysts: 10_000, timeoutMinutes: 1e9 };
@@ -931,6 +932,8 @@ function App() {
   const k = d ? rateBetween(rates, d.currency, shown) : 1;
   const money = useMemo<Money>(() => ({ view: shown, k, fmt: moneyFormat(shown) }), [shown, k]);
   const sum = useMemo(() => (d ? totals(d) : null), [d]);
+  // On a very large file the sections below the fold build as they are scrolled to, not all at once on load.
+  const big = !!d && isBig(d.t.length);
   const o = useMemo(() => (d && th ? evaluate(d, model, th, costs, staffing, force) : null), [d, th, model, costs, staffing, force]);
   const requests = useRequestsSince(own?.at ?? null);
   const live = d ? settledRules.filter((r) => r.on && compiles(d, r.x)).length : 0;
@@ -975,6 +978,13 @@ function App() {
     setTimeout(() => setCopied(null), 2500);
   };
 
+  // Set when new data has been opened; the page then goes to the overview once that data is on screen.
+  const [arrive, setArrive] = useState(0);
+  useLayoutEffect(() => {
+    if (!arrive) return;
+    // A glide up the page would pass every section on a very large file and build them all on the way; a jump does not.
+    document.getElementById("overview")?.scrollIntoView({ behavior: d && isBig(d.t.length) ? "auto" : "smooth" });
+  }, [arrive]); // d is read for its size at that moment; a change of d alone must not scroll the page
   const switchData = (next: Dataset | null, note: string | null = null) => {
     const target = next ?? pub!;
     const c = { ...costs, reviewCost: costs.reviewCost * rateBetween(rates, d?.currency ?? "EUR", target.currency) };
@@ -986,7 +996,7 @@ function App() {
     setMature(false);
     setCensor(false);
     setLines(null);
-    document.getElementById("overview")?.scrollIntoView({ behavior: "smooth" });
+    setArrive(performance.now());
   };
 
   // Disputes joined onto the open file: same file, same privacy clock, new labels.
@@ -1207,40 +1217,40 @@ function App() {
             <StepUp d={d} model={model} th={th} rates={rates} view={shown} />
           </Section>
 
-          <Section id="staffing" kicker="Staffing" title="Can the team keep up?">
+          <Section id="staffing" kicker="Staffing" title="Can the team keep up?" lazy={big} scope={d}>
             <StaffingModule d={d} model={model} th={th} costs={costs} staffing={staffing} setStaffing={setStaffing} o={o} force={force} />
           </Section>
 
-          <Section id="segments" kicker="Segments" title="Where the fraud is.">
+          <Section id="segments" kicker="Segments" title="Where the fraud is." lazy={big} scope={d}>
             <SegmentsModule d={d} o={o} model={model} costs={costs} hours={staffing.hours} />
           </Section>
 
-          <Section id="cases" kicker="Cases" title="Everything the policy touched.">
+          <Section id="cases" kicker="Cases" title="Everything the policy touched." lazy={big} scope={d}>
             <Cases d={d} model={model} o={o} />
           </Section>
 
-          <Section id="rules" kicker="Rules" title="Test a rule on history first.">
+          <Section id="rules" kicker="Rules" title="Test a rule on history first." lazy={big} scope={d}>
             <RulesModule d={d} model={model} th={th} costs={costs} staffing={staffing} rules={rules} setRules={setRules} />
           </Section>
 
-          <Section id="labels" kicker="Labels" title="Recent fraud isn't reported yet.">
+          <Section id="labels" kicker="Labels" title="Recent fraud isn't reported yet." lazy={big} scope={d}>
             <MaturityModule base={base!} st={mat!} mature={mature} setMature={setMature} onJoin={joinData} />
           </Section>
 
-          <Section id="disputes" kicker="Disputes" title="Against the card networks' limits.">
+          <Section id="disputes" kicker="Disputes" title="Against the card networks' limits." lazy={big} scope={d}>
             <MonitorModule key={`${d.name}:${d.kind}`} d={d} o={o} limits={limits} setLimits={setLimits} />
           </Section>
 
-          <Section id="calibration" kicker="Calibration" title="Does the score mean what it says?">
+          <Section id="calibration" kicker="Calibration" title="Does the score mean what it says?" lazy={big} scope={d}>
             <CalibrationModule d={d} model={model} />
           </Section>
 
-          <Section id="drift" kicker="Drift" title="Has anything moved?">
+          <Section id="drift" kicker="Drift" title="Has anything moved?" lazy={big} scope={d}>
             <DriftModule d={d} model={model} th={th} costs={costs} staffing={staffing} force={force} />
           </Section>
 
           {d.models.length > 1 && (
-            <Section id="models" kicker="Models" title="Champion and challenger.">
+            <Section id="models" kicker="Models" title="Champion and challenger." lazy={big} scope={d}>
               <CompareModule
                 d={d}
                 costs={costs}

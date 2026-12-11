@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Dataset } from "./engine/dataset";
+import { thinStep } from "./engine/limits";
 import { niceStep } from "./engine/money";
 import type { Outcome } from "./engine/policy";
 import { useMoney } from "./ui";
@@ -19,6 +20,9 @@ function useWidth(min = 300) {
 }
 
 /** Every payment by time and amount, coloured by what the policy did to it. */
+/** At most about this many of the ordinary approved payments are drawn as faint dots. */
+const FAINT_CAP = 60_000;
+
 export function PaymentsChart({ d, o }: { d: Dataset; o: Outcome }) {
   const m = useMoney();
   const [wrap, w] = useWidth();
@@ -33,6 +37,7 @@ export function PaymentsChart({ d, o }: { d: Dataset; o: Outcome }) {
   const hi = Math.log10(maxA + 1);
   const xOf = (s: number) => pad.l + ((s - t0) / (t1 - t0)) * (w - pad.l - pad.r);
   const yOf = (a: number) => H - pad.b - ((Math.log10(a + 0.5) - lo) / (hi - lo)) * (H - pad.t - pad.b);
+  const faint = useMemo(() => thinStep(d.t.length, FAINT_CAP), [d]);
   const marks = useMemo(() => {
     const out: number[] = [];
     for (let i = 0; i < d.t.length; i++) if (d.fraud[i] || o.band[i] !== "approve") out.push(i);
@@ -77,7 +82,8 @@ export function PaymentsChart({ d, o }: { d: Dataset; o: Outcome }) {
       g.fillText(m.fmt(v), 2, y + 4);
     }
     g.fillStyle = "rgba(235,230,220,0.12)";
-    for (let i = 0; i < d.t.length; i++) if (!d.fraud[i] && o.band[i] === "approve") g.fillRect(xOf(d.t[i]), yOf(d.amount[i]), 1.2, 1.2);
+    // The faint dots are the ordinary approved payments. On a very large file an even sample of them is drawn; every flagged and every fraud mark below is always drawn.
+    for (let i = 0; i < d.t.length; i += faint) if (!d.fraud[i] && o.band[i] === "approve") g.fillRect(xOf(d.t[i]), yOf(d.amount[i]), 1.2, 1.2);
     g.lineWidth = 1;
     for (let i = 0; i < d.t.length; i++) {
       if (d.fraud[i] || o.band[i] === "approve") continue;
@@ -93,7 +99,7 @@ export function PaymentsChart({ d, o }: { d: Dataset; o: Outcome }) {
       g.arc(xOf(d.t[i]), yOf(d.amount[i]), 4, 0, Math.PI * 2);
       g.fill();
     }
-  }, [d, o, w, m, maxA]); // xOf and yOf are derived from these
+  }, [d, o, w, m, maxA, faint]); // xOf and yOf are derived from these
 
   const describe = (i: number) => {
     if (d.fraud[i]) return o.stopped[i] ? ["text-stopped", o.band[i] === "block" ? "Fraud, blocked" : "Fraud, stopped in review"] : ["text-lost", o.band[i] === "review" ? "Fraud, review timed out" : "Fraud, approved"];
@@ -126,6 +132,7 @@ export function PaymentsChart({ d, o }: { d: Dataset; o: Outcome }) {
           <div className={tone}>{text}</div>
         </div>
       )}
+      {faint > 1 && <p className="mt-3 text-[13px] text-smoke">The faint dots are a sample, one in {faint} of the approved payments. Every flagged payment and every fraud is drawn, and every total counts every row.</p>}
       <div className="mt-4 flex flex-wrap gap-x-6 gap-y-1 text-[13px] text-ash">
         <Key c="var(--stopped)" t="Fraud stopped" />
         <Key c="var(--lost)" t="Fraud lost" />

@@ -1,13 +1,13 @@
-import { useRef, useState } from "react";
-import type { Table } from "./engine/csv";
+import { useEffect, useRef, useState } from "react";
 import type { Dataset } from "./engine/dataset";
 import { xlsxInWorker } from "./engine/xlsxClient";
 import { SAMPLES, sampleTable, type SampleId } from "./engine/samples";
 import { currencyList, type Rates } from "./engine/money";
+import { Ingest, type Progress } from "./engine/ingestClient";
+import { SAMPLE_AT, SAMPLE_BYTES, estimateRows, judge, type Size } from "./engine/limits";
 import { buildDataset, FIELD_LABEL, guessMapping, REQUIRED, TEMPLATE, type Field, type Mapping } from "./engine/mapping";
 
 const OPTIONAL: Field[] = ["id", "reported", "score2", "merchant", "category", "country", "channel", "device", "network", "decision"];
-const MAX_BYTES = 300 * 1024 * 1024;
 
 /** Mappings are remembered per header layout, in this browser only. */
 const memoKey = (header: string[]) => `fraudlens-map:${header.join("|").toLowerCase()}`;
@@ -27,64 +27,121 @@ function remember(header: string[], m: Mapping) {
   }
 }
 
-function parseInWorker(text: string): Promise<Table> {
-  return new Promise((resolve, reject) => {
-    const w = new Worker(new URL("./engine/parse.worker.ts", import.meta.url), { type: "module" });
-    w.onmessage = (e: MessageEvent<{ ok: boolean; table?: Table; error?: string }>) => {
-      w.terminate();
-      if (e.data.ok) resolve(e.data.table!);
-      else reject(new Error(e.data.error));
-    };
-    w.onerror = (e) => {
-      w.terminate();
-      reject(new Error(e.message || "The file couldn't be read."));
-    };
-    w.postMessage(text);
-  });
+const PHASE = { parsing: "Reading rows", building: "Building the analysis" } as const;
+
+/** How far a long job has got, with a way out. Nothing here waits on the page: the work is in a worker. */
+function Working({ progress, onCancel }: { progress: Progress | null; onCancel: () => void }) {
+  const pct = progress && progress.total > 0 ? Math.min(100, Math.round((progress.done / progress.total) * 100)) : null;
+  return (
+    <div className="mx-auto mt-6 max-w-md text-left">
+      <div role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct ?? undefined} className="h-[3px] w-full bg-rule-soft">
+        <div className="h-[3px] bg-bone transition-[width] duration-150" style={{ width: `${pct ?? 0}%` }} />
+      </div>
+      <p className="figure mt-3 flex justify-between text-[13px] text-ash" aria-live="polite">
+        <span>{progress ? `${PHASE[progress.phase]}: ${progress.done.toLocaleString("en")} of ${progress.total.toLocaleString("en")}` : "Starting"}</span>
+        <button className="link" onClick={onCancel}>
+          Cancel
+        </button>
+      </p>
+    </div>
+  );
 }
 
 export function Import({ current, rates, onLoad, onReset }: { current: Dataset; rates: Rates | null; onLoad: (d: Dataset, note: string | null) => void; onReset: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // The worker holding the open file's table, how far it has got, and where the file stands against the size limits.
+  const job = useRef<Ingest | null>(null);
+  const [progress, setProgress] = useState<Progress | null>(null);
+  const [size, setSize] = useState<Size | null>(null);
+  useEffect(() => () => job.current?.close(), []);
   const [error, setError] = useState<string | null>(null);
-  const [table, setTable] = useState<{ t: Table; name: string } | null>(null);
+  const [table, setTable] = useState<{ header: string[]; preview: string[][]; rows: number; name: string } | null>(null);
   const [map, setMap] = useState<Mapping>({});
   const [currency, setCurrency] = useState("INR");
   const [dateOrder, setDateOrder] = useState<"auto" | "dmy" | "mdy">("auto");
   const [over, setOver] = useState(false);
 
+  const drop = () => {
+    job.current?.close();
+    job.current = null;
+    setTable(null);
+    setSize(null);
+  };
+  const stop = () => {
+    job.current?.cancel();
+    job.current = null;
+    setBusy(null);
+    setProgress(null);
+    // Whatever was open went with the worker.
+    setTable(null);
+    setSize(null);
+  };
+
   const open = async (f: File) => {
     setError(null);
-    setTable(null);
-    if (f.size > MAX_BYTES) {
-      setError("Over 300 MB. Export fewer days or fewer columns.");
-      return;
-    }
+    drop();
     if (/\.(xls|numbers)$/i.test(f.name)) {
       setError("Save the sheet as .xlsx or CSV first (File, Save as).");
       return;
     }
+    const isXlsx = /\.xlsx$/i.test(f.name);
+    // Before anything is read: the size, and for text files a row count guessed from the first 64 KB.
+    const pieces = isXlsx ? [] : await Promise.all(SAMPLE_AT.map((at) => f.slice(Math.max(0, Math.min(f.size - SAMPLE_BYTES, Math.floor(f.size * at))), Math.floor(f.size * at) + SAMPLE_BYTES).text()));
+    const early = judge(f.size, isXlsx ? null : estimateRows(pieces, f.size));
+    if (early.level === "hard") {
+      setError(early.message);
+      return;
+    }
+    const run = new Ingest();
+    job.current = run;
+    run.onProgress = setProgress;
     try {
       setBusy(`Reading ${f.name}…`);
-      const t = /\.xlsx$/i.test(f.name) ? await xlsxInWorker(await f.arrayBuffer()) : await parseInWorker(await f.text());
-      setMap(recall(t.header) ?? guessMapping(t.header));
-      setTable({ t, name: f.name });
+      const parsed = isXlsx ? await run.useTable(await xlsxInWorker(await f.arrayBuffer())) : await run.parse(await f.text());
+      if (run.cancelled) return;
+      const exact = judge(f.size, parsed.rows, true);
+      if (exact.level === "hard") {
+        run.close();
+        job.current = null;
+        setError(exact.message);
+        return;
+      }
+      setSize(exact.level === "soft" ? exact : early.level === "soft" ? early : null);
+      setMap(recall(parsed.header) ?? guessMapping(parsed.header));
+      setTable({ ...parsed, name: f.name });
     } catch (e) {
-      setError((e as Error).message);
+      if (!run.cancelled) setError((e as Error).message);
     } finally {
-      setBusy(null);
+      if (!run.cancelled) {
+        setBusy(null);
+        setProgress(null);
+      }
     }
   };
 
-  const analyse = () => {
-    if (!table) return;
+  const analyse = async () => {
+    const run = job.current;
+    if (!table || !run) return;
+    setError(null);
     try {
-      const { dataset, skipped, notes } = buildDataset(table.t, map, table.name, currency, { dateOrder });
-      remember(table.t.header, map);
+      setBusy("Reading your payments into the analysis…");
+      const { dataset, skipped, notes } = await run.build(map, table.name, currency, dateOrder);
+      if (run.cancelled) return;
+      remember(table.header, map);
       onLoad(dataset, [skipped ? `${skipped.toLocaleString("en")} unreadable rows skipped.` : "", ...notes].filter(Boolean).join(" ") || null);
+      run.close();
+      job.current = null;
       setTable(null);
+      setSize(null);
     } catch (e) {
-      setError((e as Error).message);
+      // A wrong mapping or an unreadable column: the file stays open so it can be fixed and tried again.
+      if (!run.cancelled) setError((e as Error).message);
+    } finally {
+      if (!run.cancelled) {
+        setBusy(null);
+        setProgress(null);
+      }
     }
   };
 
@@ -106,7 +163,7 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
 
   const fieldRow = (f: Field, required: boolean) => {
     const c = map[f];
-    const sample = table && c !== undefined ? table.t.rows.slice(0, 3).map((r) => r[c]).join(" · ") : "";
+    const sample = table && c !== undefined ? table.preview.slice(0, 3).map((r) => r[c]).join(" · ") : "";
     return (
       <tr key={f} className="border-t border-rule-soft">
         <td className="py-2.5 pr-6 text-ash">
@@ -124,7 +181,7 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
             }}
           >
             <option value="">—</option>
-            {table!.t.header.map((h, i) => (
+            {table!.header.map((h, i) => (
               <option key={i} value={i}>
                 {h || `column ${i + 1}`}
               </option>
@@ -154,6 +211,7 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
           }}
         >
           <p className="font-serif text-[1.6rem] leading-snug">{busy ?? "Drop a CSV of scored, labelled transactions."}</p>
+          {busy && <Working progress={progress} onCancel={stop} />}
           <div className="mt-6 flex flex-wrap justify-center gap-x-8 gap-y-3 text-[15px]">
             <button className="link" onClick={() => input.current?.click()}>
               Choose a file
@@ -194,7 +252,7 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
       {table && (
         <div>
           <p className="text-ash">
-            <span className="text-bone">{table.name}</span> · {table.t.rows.length.toLocaleString("en")} rows · {table.t.header.length} columns
+            <span className="text-bone">{table.name}</span> · {table.rows.toLocaleString("en")} rows · {table.header.length} columns
           </p>
           <table className="mt-6 w-full max-w-3xl text-[15px]">
             <tbody>
@@ -226,10 +284,16 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
             <button className="rounded-full bg-bone px-5 py-2 font-medium text-ground hover:bg-ash" onClick={analyse}>
               Analyse
             </button>
-            <button className="link" onClick={() => setTable(null)}>
+            <button className="link" onClick={drop}>
               Cancel
             </button>
           </div>
+          {busy && <Working progress={progress} onCancel={stop} />}
+          {size?.message && (
+            <p role="status" className="mt-6 max-w-2xl text-[14px] text-declined">
+              {size.message}
+            </p>
+          )}
         </div>
       )}
 

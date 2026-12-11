@@ -1,4 +1,4 @@
-import type { Table } from "./csv";
+import { PROGRESS_EVERY, type Table } from "./csv";
 import { checkScore } from "./scoreCheck";
 import { CAT_FIELDS, type CatField, type Dataset } from "./dataset";
 
@@ -195,7 +195,7 @@ export function amountOf(v: string): number {
 export type BuildResult = { dataset: Dataset; skipped: number; firstBad?: number; notes: string[] };
 
 /** Turns a mapped table into a dataset, or throws an Error that says what to fix. */
-export function buildDataset(t: Table, m: Mapping, name: string, currency: string, opts: { dateOrder?: "auto" | DateOrder } = {}): BuildResult {
+export function buildDataset(t: Table, m: Mapping, name: string, currency: string, opts: { dateOrder?: "auto" | DateOrder; onProgress?: (done: number, total: number) => void } = {}): BuildResult {
   const missing = REQUIRED.filter((f) => m[f] === undefined);
   if (missing.length) throw new Error(`Choose a column for: ${missing.map((f) => FIELD_LABEL[f]).join(", ")}.`);
   const pans = cardNumberColumns(t);
@@ -213,6 +213,7 @@ export function buildDataset(t: Table, m: Mapping, name: string, currency: strin
   let skipped = 0;
   let firstBad: number | undefined;
   for (let k = 0; k < t.rows.length; k++) {
+    if (opts.onProgress && k % PROGRESS_EVERY === 0) opts.onProgress(k, t.rows.length);
     const r = t.rows[k];
     const time = timeOf(r[m.time!] ?? "", timeOrder.order);
     const a = amountOf(r[m.amount!] ?? "");
@@ -226,6 +227,7 @@ export function buildDataset(t: Table, m: Mapping, name: string, currency: strin
     }
     rows.push({ t: time, a: Math.abs(a), s, s2, f, i: k });
   }
+  opts.onProgress?.(t.rows.length, t.rows.length);
   if (!rows.length) throw new Error(`No row could be read. Row ${firstBad} is the first problem: time must be a date or seconds, amount and score numbers, fraud 1/0 or true/false.`);
   if (skipped > rows.length * 0.05) throw new Error(`${skipped.toLocaleString("en")} of ${t.rows.length.toLocaleString("en")} rows couldn't be read, starting at row ${firstBad}. Check the mapping.`);
   if (!rows.some((r) => r.f)) throw new Error("No row is marked as fraud. The fraud column needs the confirmed outcome.");

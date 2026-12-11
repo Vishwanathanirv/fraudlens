@@ -89,15 +89,43 @@ export function Choice<T extends string>({ value, options, onChange, label }: { 
   );
 }
 
-export function Section({ id, kicker, title, children }: { id: string; kicker: string; title: ReactNode; children: ReactNode }) {
+/**
+ * With `lazy`, the section's content is built only once it is within about one screen of the viewport, and stays built
+ * for that data. Used on very large files, where most sections sort every row.
+ */
+export function Section({ id, kicker, title, children, lazy = false, scope }: { id: string; kicker: string; title: ReactNode; children: ReactNode; lazy?: boolean; scope?: unknown }) {
+  const ref = useRef<HTMLElement>(null);
+  // Which data the content was last built for. It is compared during render, so the moment new data arrives the
+  // content is already "not built" and nothing is computed for it until the section is near.
+  const [builtFor, setBuiltFor] = useState<unknown>(lazy ? NONE : scope);
+  const near = !lazy || builtFor === scope;
+  useEffect(() => {
+    if (near) return;
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === "undefined") return setBuiltFor(scope);
+    const io = new IntersectionObserver(([hit]) => hit.isIntersecting && setBuiltFor(scope), { rootMargin: "700px 0px" });
+    // Not at once: when new data arrives the page is still scrolled where the old data left it, and the jump to the
+    // overview comes just after the render. Watching starts once the page has settled where it is going to be.
+    const arm = setTimeout(() => io.observe(el), 400);
+    return () => {
+      clearTimeout(arm);
+      io.disconnect();
+    };
+  }, [near, scope]);
+  // A link to #id lands here before the content exists; build it at once so the page does not shift under the reader.
+  useEffect(() => {
+    if (!near && typeof location !== "undefined" && location.hash === `#${id}`) setBuiltFor(scope);
+  }, [near, id, scope]);
   return (
-    <section id={id} className="arrive scroll-mt-20 border-t border-rule py-20 md:py-28">
+    <section ref={ref} id={id} className="arrive scroll-mt-20 border-t border-rule py-20 md:py-28">
       <p className="eyebrow">{kicker}</p>
       <h2 className="mt-4 max-w-[24ch] font-serif text-[clamp(1.9rem,3.8vw,2.8rem)] leading-[1.06] tracking-[-0.01em]">{title}</h2>
-      <div className="mt-10">{children}</div>
+      <div className="mt-10">{near ? children : <p className="min-h-[24rem] text-[14px] text-smoke">Loads as you scroll to it.</p>}</div>
     </section>
   );
 }
+
+const NONE = Symbol("not built");
 
 export function Stat({ label, children, note, tone = "" }: { label: string; children: ReactNode; note?: ReactNode; tone?: string }) {
   return (
