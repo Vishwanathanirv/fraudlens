@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ORDERS, buildQueue, committee, calibrateConformal, counterfactuals, coverage, evidence, evidenceText, order, record, replay, shadowRun, topK, type Case, type Conformal, type FlightRecord, type FourZone, type QueueOrder, type Replay, type Shadow, type Verdict } from "./engine/analystDesk";
 import { DEFAULT_LIMITS4, DEFAULT_ROUTER_COSTS, buildLedger, fromBp, optimise, type Cuts, type Outcome4, type RouteSettings } from "./engine/evPolicyOptimizer";
+import { encodeCase, toCase } from "./engine/caseLink";
 import { explain, loadModel, type BrowserModel } from "./engine/gbdtScorer";
 import { moneyFormat, rateBetween, type Rates } from "./engine/money";
 import { buildLedgerRows, buildStream, clock, type StreamEvent } from "./engine/stream";
@@ -173,6 +174,8 @@ function CaseFile({ c, built }: { c: Case; built: Built }) {
   const rec = useMemo<FlightRecord>(() => record(built.model, e), [built.model, e]);
   const halves = useMemo(() => committee(built.model, e.x), [built.model, e]);
   const [again, setAgain] = useState<Replay | null>(null);
+  // After "Copy a link": null until used, "copied", or the link itself when the browser refused the clipboard.
+  const [linked, setLinked] = useState<string | null>(null);
   const [tone, text] = ZONES[e.res.zone];
   const [setTone, setText] = SET[c.set];
   const pack = () => evidence(built.model, e, why, built.events);
@@ -229,7 +232,21 @@ function CaseFile({ c, built }: { c: Case; built: Built }) {
         <button className="link" onClick={() => download(`record-${e.tx.id}.json`, "application/json", JSON.stringify(rec, null, 2))}>
           Flight record
         </button>
+        <button
+          className="link"
+          onClick={() => {
+            const url = `${location.origin}${location.pathname}#case=${encodeCase(toCase({ tx: e.tx, res: e.res, rule: e.rule ?? null, set: c.set, why, model: built.model.version }))}`;
+            navigator.clipboard.writeText(url).then(
+              () => setLinked("copied"),
+              () => setLinked(url),
+            );
+          }}
+        >
+          Copy a link to this case
+        </button>
+        {linked === "copied" && <span className="text-ash">Copied. The link holds this simulated case and nothing else.</span>}
       </div>
+      {linked && linked !== "copied" && <input readOnly aria-label="Link to this case" value={linked} onFocus={(ev) => ev.currentTarget.select()} className="figure mt-3 w-full max-w-xl border border-rule-soft bg-transparent px-3 py-2 text-[13px] text-ash" />}
       {again && <p className={`mt-3 text-[14px] ${again.same ? "text-stopped" : "text-lost"}`}>{again.why}</p>}
     </div>
   );

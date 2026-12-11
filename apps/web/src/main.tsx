@@ -23,6 +23,8 @@ import { canShow, currencyList, loadRates, moneyFormat, niceStep, rateBetween, t
 import { cheapest, DEFAULT_COSTS, DEFAULT_STAFFING, evaluate, type Costs, type Outcome, type Staffing, type Thresholds } from "./engine/policy";
 import { dimensions, netSaved, segment, type Dimension } from "./engine/segments";
 import { gains, marginal, regret, type Step } from "./engine/regret";
+import { SharedCasePage } from "./sharedCase";
+import { caseToken, decodeCase, type SharedCase } from "./engine/caseLink";
 import { changes, delta, figures, pin, valid, type Settings as PolicySettings, type Snapshot } from "./engine/snapshot";
 import { Import } from "./import";
 import { LiveModule } from "./live";
@@ -854,6 +856,11 @@ const LAB = [
 
 function App() {
   const init = useMemo(readHash, []);
+  // A case opened from a link replaces the workbench until it is closed. A link that does not decode says so and is dropped.
+  const [shared, setShared] = useState<{ c: SharedCase | null } | null>(() => {
+    const t = caseToken(location.hash);
+    return t === null ? null : { c: decodeCase(t) };
+  });
   const [pub, setPub] = useState<Dataset | null>(null);
   const [own, setOwn] = useState<{ d: Dataset; at: number; note: string | null } | null>(null);
   const [rates, setRates] = useState<Rates | null>(null);
@@ -872,9 +879,22 @@ function App() {
   const [censor, setCensor] = useState(init.censor ?? false);
   // After a disputes join, the lines are re-tuned on the data shown (the mature part, if that is on).
   const [retune, setRetune] = useState(false);
+  // The benchmark data is only fetched once there is a workbench to show: a shared case needs none of it.
+  const wantData = shared === null;
   useEffect(() => {
-    loadPublic().then(setPub, (e: Error) => setError(e.message));
+    if (wantData && !pub) loadPublic().then(setPub, (e: Error) => setError(e.message));
+  }, [wantData, pub]);
+  useEffect(() => {
     loadRates().then(setRates, () => setRates(null));
+  }, []);
+  // A case link pasted into a tab that is already open.
+  useEffect(() => {
+    const onHash = () => {
+      const t = caseToken(location.hash);
+      if (t !== null) setShared({ c: decodeCase(t) });
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
   }, []);
 
   const base = own?.d ?? pub;
@@ -900,7 +920,11 @@ function App() {
       setRetune(false);
     }
   }, [d, th, model, costs, retune]);
-  useEffect(() => writeHash({ costs, staffing: staffingRaw, view, rules: ruleState ?? [], limits, mature, route, censor, current: lines }), [costs, staffingRaw, view, ruleState, limits, mature, route, censor, lines]);
+  useEffect(() => {
+    // While a shared case is open its link is the address; closing it hands the address back to the settings.
+    if (shared) return;
+    writeHash({ costs, staffing: staffingRaw, view, rules: ruleState ?? [], limits, mature, route, censor, current: lines });
+  }, [shared, costs, staffingRaw, view, ruleState, limits, mature, route, censor, lines]);
 
   // A currency we can't convert to (no rates loaded, or an unknown code in a link) shows the original.
   const shown = d && !canShow(rates, view, d.currency) ? d.currency : view;
@@ -971,6 +995,31 @@ function App() {
     setRetune(true);
   };
 
+  if (shared)
+    return shared.c ? (
+      <SharedCasePage
+        c={shared.c}
+        rates={rates}
+        onClose={() => {
+          history.replaceState(null, "", location.pathname + location.search);
+          setShared(null);
+        }}
+      />
+    ) : (
+      <div role="alert" className="mx-auto max-w-xl px-6 py-32">
+        <p className="font-serif text-[2rem] leading-tight">This case link is damaged.</p>
+        <p className="mt-4 text-ash">It may have been cut short when it was copied. Ask for the link again.</p>
+        <button
+          className="link mt-8"
+          onClick={() => {
+            history.replaceState(null, "", location.pathname + location.search);
+            setShared(null);
+          }}
+        >
+          Open FraudLens
+        </button>
+      </div>
+    );
   if (error)
     return (
       <div role="alert" className="mx-auto max-w-xl px-6 py-32">
