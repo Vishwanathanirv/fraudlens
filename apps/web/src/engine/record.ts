@@ -23,7 +23,7 @@ export function decisionRecord({ d, model, th, costs, staffing, rules, o, mature
     `  Block at score >= ${line(th.block)}`,
     `  Review from score >= ${line(th.review)}`,
     ...(live.length ? live.map((r) => `  Rule, ${r.a}: ${r.x}`) : ["  No rules"]),
-    `  Team: ${staffing.analysts} analysts, ${staffing.minutesPerReview} min a review, approve unreviewed after ${staffing.timeoutMinutes} min, ${staffing.order === "risk" ? "riskiest" : "oldest"} first`,
+    `  Team: ${staffing.analysts} analysts, ${staffing.minutesPerReview} min a review, approve unreviewed after ${staffing.timeoutMinutes} min, ${staffing.order === "risk" ? "riskiest" : "oldest"} first${staffing.hours && staffing.hours.from !== staffing.hours.to ? `, working ${String(staffing.hours.from).padStart(2, "0")}:00 to ${String(staffing.hours.to).padStart(2, "0")}:00 (UTC${staffing.hours.offset >= 0 ? "+" : ""}${staffing.hours.offset})` : ""}`,
     "",
     "Costs assumed",
     `  Fraud let through: ${costs.fraudMultiple}x its amount`,

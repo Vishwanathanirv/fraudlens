@@ -77,9 +77,9 @@ export function Import({ current, rates, onLoad, onReset }: { current: Dataset; 
   const analyse = () => {
     if (!table) return;
     try {
-      const { dataset, skipped } = buildDataset(table.t, map, table.name, currency);
+      const { dataset, skipped, notes } = buildDataset(table.t, map, table.name, currency);
       remember(table.t.header, map);
-      onLoad(dataset, skipped ? `${skipped.toLocaleString("en")} unreadable rows skipped.` : null);
+      onLoad(dataset, [skipped ? `${skipped.toLocaleString("en")} unreadable rows skipped.` : "", ...notes].filter(Boolean).join(" ") || null);
       setTable(null);
     } catch (e) {
       setError((e as Error).message);

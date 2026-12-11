@@ -13,6 +13,7 @@ import { maturity, matureCut } from "./engine/maturity";
 import { DEFAULT_LIMITS, type Limits } from "./engine/monitor";
 import { compiles, forceOf, scoreField, type Rule } from "./engine/rules";
 import { decisionRecord } from "./engine/record";
+import { policyExport } from "./engine/policyExport";
 import { CalibrationModule, CompareModule, DriftModule, MaturityModule, MonitorModule, RulesModule } from "./operations";
 import { canShow, currencyList, loadRates, moneyFormat, niceStep, rateBetween, type Rates } from "./engine/money";
 import { cheapest, DEFAULT_COSTS, DEFAULT_STAFFING, evaluate, type Costs, type Outcome, type Staffing, type Thresholds } from "./engine/policy";
@@ -55,6 +56,11 @@ function readHash(): Partial<Settings> {
   if (n("a") !== undefined || n("min") !== undefined || n("to") !== undefined || p.get("o"))
     out.staffing = { analysts: n("a") ?? DEFAULT_STAFFING.analysts, minutesPerReview: n("min") ?? DEFAULT_STAFFING.minutesPerReview, timeoutMinutes: n("to") ?? DEFAULT_STAFFING.timeoutMinutes, order: p.get("o") === "oldest" ? "oldest" : "risk" };
   if (n("fm") !== undefined || n("rc") !== undefined || n("dc") !== undefined) out.costs = { fraudMultiple: n("fm") ?? DEFAULT_COSTS.fraudMultiple, reviewCost: n("rc") ?? DEFAULT_COSTS.reviewCost, declineShare: (n("dc") ?? DEFAULT_COSTS.declineShare * 100) / 100 };
+  // Working hours: from and to are hours of the day; sz is the zone's offset from UTC in half hours, plus 24 so it is never negative.
+  if (n("sf") !== undefined && n("st") !== undefined && n("sf")! < 24 && n("st")! < 24) {
+    const hours = { from: Math.floor(n("sf")!), to: Math.floor(n("st")!), offset: Math.min(14, Math.max(-12, ((n("sz") ?? 24) - 24) / 2)) };
+    out.staffing = { ...(out.staffing ?? DEFAULT_STAFFING), hours };
+  }
   const cur = p.get("cur")?.toUpperCase();
   if (cur && /^[A-Z]{3}$/.test(cur)) out.view = cur;
   const rules = decodeRules(p.get("r"));
@@ -76,6 +82,11 @@ function writeHash(s: Settings) {
   const p = new URLSearchParams({ a: String(s.staffing.analysts), min: String(s.staffing.minutesPerReview), to: String(s.staffing.timeoutMinutes), o: s.staffing.order, fm: String(s.costs.fraudMultiple), rc: String(+s.costs.reviewCost.toFixed(4)), dc: String(+(s.costs.declineShare * 100).toFixed(2)), cur: s.view });
   if (s.rules.some((r) => r.x.trim())) p.set("r", encodeRules(s.rules));
   for (const [f, k] of LIMIT_KEYS) if (s.limits[f] !== DEFAULT_LIMITS[f]) p.set(k, String(f.endsWith("Ratio") ? +(s.limits[f] * 100).toFixed(2) : s.limits[f]));
+  if (s.staffing.hours && s.staffing.hours.from !== s.staffing.hours.to) {
+    p.set("sf", String(s.staffing.hours.from));
+    p.set("st", String(s.staffing.hours.to));
+    p.set("sz", String(Math.round(s.staffing.hours.offset * 2 + 24)));
+  }
   if (s.mature) p.set("mat", "1");
   if (s.censor) p.set("cn", "1");
   if (s.current && Number.isFinite(s.current.block) && Number.isFinite(s.current.review)) {
@@ -245,6 +256,29 @@ function StaffingModule({ d, model, th, costs, staffing, setStaffing, o, force }
         />{" "}
         first.
       </p>
+      {d.timeKind === "epoch" ? (
+        <p className="max-w-3xl text-[15px] leading-[1.7] text-ash">
+          The team works{" "}
+          <Choice
+            value={staffing.hours && staffing.hours.from !== staffing.hours.to ? "set" : "all"}
+            label="working hours"
+            onChange={(v) => set("hours", v === "all" ? undefined : { from: 9, to: 17, offset: staffing.hours?.offset ?? 0 })}
+            options={[
+              ["all", "around the clock"],
+              ["set", "set hours"],
+            ]}
+          />
+          {staffing.hours && staffing.hours.from !== staffing.hours.to && (
+            <>
+              , every day, from <Inline value={staffing.hours.from} min={0} max={23} label="shift start hour" display={`${String(staffing.hours.from).padStart(2, "0")}:00`} onChange={(v) => set("hours", { ...staffing.hours!, from: v })} /> to{" "}
+              <Inline value={staffing.hours.to} min={0} max={23} label="shift end hour" display={`${String(staffing.hours.to).padStart(2, "0")}:00`} onChange={(v) => set("hours", { ...staffing.hours!, to: v })} />, in{" "}
+              <Inline value={staffing.hours.offset} min={-12} max={14} step={0.5} label="zone, hours from UTC" display={`UTC${staffing.hours.offset >= 0 ? "+" : "−"}${Math.abs(staffing.hours.offset)}`} onChange={(v) => set("hours", { ...staffing.hours!, offset: v })} />. A review that arrives after closing waits for the next opening, and times out if that is later than the limit above. Weekends are worked like any day.
+            </>
+          )}
+        </p>
+      ) : (
+        <p className="max-w-3xl text-[14px] text-smoke">This file's times are elapsed seconds, not dates, so working hours cannot be set.</p>
+      )}
       <dl className="grid gap-y-10 sm:grid-cols-4 sm:gap-x-10">
         <Stat label="Reviewed in time" note={`of ${o.counts.review.toLocaleString("en")}`}>
           <Count v={o.counts.reviewed} />
@@ -615,7 +649,7 @@ function App() {
   const [view, setView] = useState(init.view ?? "INR");
   const [model, setModel] = useState("gbdt");
   const [costs, setCosts] = useState<Costs>(init.costs ?? DEFAULT_COSTS);
-  const [staffing, setStaffing] = useState<Staffing>(init.staffing ?? DEFAULT_STAFFING);
+  const [staffingRaw, setStaffing] = useState<Staffing>(init.staffing ?? DEFAULT_STAFFING);
   const [th, setTh] = useState<Thresholds | null>(null);
   const [ruleState, setRules] = useState<Rule[] | null>(init.rules ?? null);
   const [limits, setLimits] = useState<Limits>(init.limits ?? DEFAULT_LIMITS);
@@ -642,6 +676,8 @@ function App() {
     return cut === Infinity ? base : subset(base, (i) => base.t[i] <= cut);
   }, [base, mature, mat, censor, baseRead]);
   // Until a rule is written, one example shows the backtester working on whatever data is open.
+  // Working hours read the clock, so they apply only where the file has real dates; the setting stays in the link.
+  const staffing = useMemo<Staffing>(() => (d && d.timeKind !== "epoch" && staffingRaw.hours ? { ...staffingRaw, hours: undefined } : staffingRaw), [d, staffingRaw]);
   const rules = useMemo<Rule[]>(() => ruleState ?? (d ? [{ x: `amount >= 500 and ${scoreField(d.models[0])} >= 0.05`, a: "review", on: false }] : []), [ruleState, d]);
   // Typing in a rule that is in the policy recomputes every section, so that waits for a pause.
   const settledRules = useDeferredValue(rules);
@@ -652,7 +688,7 @@ function App() {
       setRetune(false);
     }
   }, [d, th, model, costs, retune]);
-  useEffect(() => writeHash({ costs, staffing, view, rules: ruleState ?? [], limits, mature, route, censor, current: lines }), [costs, staffing, view, ruleState, limits, mature, route, censor, lines]);
+  useEffect(() => writeHash({ costs, staffing: staffingRaw, view, rules: ruleState ?? [], limits, mature, route, censor, current: lines }), [costs, staffingRaw, view, ruleState, limits, mature, route, censor, lines]);
 
   // A currency we can't convert to (no rates loaded, or an unknown code in a link) shows the original.
   const shown = d && !canShow(rates, view, d.currency) ? d.currency : view;
@@ -803,6 +839,20 @@ function App() {
               }}
             >
               Download the decision record
+            </button>
+            <button
+              className="link ml-8 mt-10 text-[15px]"
+              onClick={() => {
+                const data = policyExport({ d, model, th, costs, staffing, rules: settledRules, o, mature, at: new Date() });
+                const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = `fraudlens-policy-${new Date().toISOString().slice(0, 10)}.json`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}
+            >
+              Download the policy as JSON
             </button>
           </section>
 

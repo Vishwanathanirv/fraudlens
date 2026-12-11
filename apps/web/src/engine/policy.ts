@@ -78,7 +78,22 @@ export type Staffing = {
   timeoutMinutes: number;
   /** Which waiting review an analyst takes next. */
   order: "risk" | "oldest";
+  /** When the team works, every day: from and to are hours of the day in a zone `offset` hours from UTC. Absent means around the clock. */
+  hours?: { from: number; to: number; offset: number };
 };
+
+/** The first moment at or after `t` (epoch seconds) that falls inside the shift. */
+export function nextOpen(t: number, h: Staffing["hours"]): number {
+  if (!h || h.from === h.to) return t;
+  const sod = (((t + h.offset * 3600) % 86400) + 86400) % 86400;
+  const f = h.from * 3600;
+  const e = h.to * 3600;
+  const open = f < e ? sod >= f && sod < e : sod >= f || sod < e;
+  return open ? t : t + ((f - sod + 86400) % 86400);
+}
+
+/** The share of the day the team is on shift. */
+export const shiftShare = (h: Staffing["hours"]): number => (!h || h.from === h.to ? 1 : (((h.to - h.from) % 24) + 24) % 24 / 24);
 
 export type QueueResult = { reviewed: Set<number>; expired: Set<number>; waits: number[]; busyShare: number };
 
@@ -108,7 +123,7 @@ export function runQueue(d: Dataset, items: number[], s: Staffing, score: number
   // Each step: the analyst who is free soonest takes the best waiting review. If nothing is waiting,
   // they take the next one to arrive, the moment it does. Cost grows with reviews, not team size.
   for (;;) {
-    const tFree = free.peek()!;
+    const tFree = nextOpen(free.peek()!, s.hours);
     while (next < arrivals.length && d.t[arrivals[next]] <= tFree) pending.push(arrivals[next++]);
     if (!pending.size) {
       if (next >= arrivals.length) break;
@@ -116,7 +131,7 @@ export function runQueue(d: Dataset, items: number[], s: Staffing, score: number
       while (next < arrivals.length && d.t[arrivals[next]] <= ta) pending.push(arrivals[next++]);
     }
     const i = pending.pop()!;
-    const start = Math.max(tFree, d.t[i]);
+    const start = nextOpen(Math.max(tFree, d.t[i]), s.hours);
     if (start - d.t[i] > timeout) {
       expired.add(i);
       continue;
@@ -128,7 +143,7 @@ export function runQueue(d: Dataset, items: number[], s: Staffing, score: number
     free.push(start + service);
   }
   const span = Math.max(service, d.t[arrivals[arrivals.length - 1]] - d.t[arrivals[0]] + service);
-  return { reviewed, expired, waits, busyShare: Math.min(1, busy / (span * s.analysts)) };
+  return { reviewed, expired, waits, busyShare: Math.min(1, busy / (span * s.analysts * shiftShare(s.hours))) };
 }
 
 /* ───────────── what the whole policy does */

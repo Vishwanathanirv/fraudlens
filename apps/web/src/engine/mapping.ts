@@ -1,4 +1,5 @@
 import type { Table } from "./csv";
+import { checkScore } from "./scoreCheck";
 import { CAT_FIELDS, type CatField, type Dataset } from "./dataset";
 
 /** The fields a file can provide. Four are required; the rest unlock more analysis. */
@@ -116,7 +117,7 @@ export function amountOf(v: string): number {
   return s ? Number(s) : NaN;
 }
 
-export type BuildResult = { dataset: Dataset; skipped: number; firstBad?: number };
+export type BuildResult = { dataset: Dataset; skipped: number; firstBad?: number; notes: string[] };
 
 /** Turns a mapped table into a dataset, or throws an Error that says what to fix. */
 export function buildDataset(t: Table, m: Mapping, name: string, currency: string): BuildResult {
@@ -147,6 +148,15 @@ export function buildDataset(t: Table, m: Mapping, name: string, currency: strin
   if (skipped > rows.length * 0.05) throw new Error(`${skipped.toLocaleString("en")} of ${t.rows.length.toLocaleString("en")} rows couldn't be read, starting at row ${firstBad}. Check the mapping.`);
   if (!rows.some((r) => r.f)) throw new Error("No row is marked as fraud. The fraud column needs the confirmed outcome.");
 
+  const notes: string[] = [];
+  const first = checkScore(t.header[m.score!] || "score", rows.map((r) => r.s), rows.map((r) => r.f));
+  notes.push(...first.notes);
+  if (first.sign === -1) for (const r of rows) r.s = -r.s;
+  if (m.score2 !== undefined) {
+    const second = checkScore(t.header[m.score2] || "second score", rows.map((r) => r.s2), rows.map((r) => r.f));
+    notes.push(...second.notes);
+    if (second.sign === -1) for (const r of rows) r.s2 = -r.s2;
+  }
   rows.sort((x, y) => x.t - y.t);
   const models = m.score2 === undefined ? ["own"] : ["own", "own2"];
   const score: Record<string, number[]> = { own: rows.map((r) => r.s) };
@@ -178,7 +188,7 @@ export function buildDataset(t: Table, m: Mapping, name: string, currency: strin
     dataset.reported = rows.map((r) => timeOf(t.rows[r.i][m.reported!] ?? ""));
     dataset.disputed = rows.map((r, k) => (r.f || Number.isFinite(dataset.reported![k]) ? 1 : 0));
   }
-  return { dataset, skipped, firstBad };
+  return { dataset, skipped, firstBad, notes };
 }
 
 export { timeOf };

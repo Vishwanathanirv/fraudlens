@@ -306,7 +306,7 @@ describe("files with report dates and disputes", () => {
   });
 
   it("refuses a join it can't make", () => {
-    const t = parseTable("time,amount,score,fraud\n2026-01-01T00:00:00Z,10,0.1,1\n");
+    const t = parseTable("time,amount,score,fraud\n2026-01-01T00:00:00Z,10,0.9,1\n2026-01-01T00:01:00Z,20,0.1,0\n");
     const { dataset } = buildDataset(t, guessMapping(t.header), "tx.csv", "EUR");
     expect(() => joinDisputes(dataset, parseTable("id,date\nA,2026-01-01\n"), { id: 0, date: 1 })).toThrow(/id column/);
   });
