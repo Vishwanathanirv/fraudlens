@@ -21,6 +21,7 @@ import { Import } from "./import";
 import { LiveModule } from "./live";
 import { RouterModule } from "./router";
 import { RigorModule } from "./rigor";
+import { DeskModule } from "./desk";
 import { DEFAULT_LIMITS4, DEFAULT_ROUTER_COSTS, type RouteSettings } from "./engine/evPolicyOptimizer";
 import { Amount, Choice, Count, Inline, MoneyCtx, pct, Section, Stat, useMoney, type Money } from "./ui";
 
@@ -473,6 +474,7 @@ const NAV = [
   ["#drift", "Drift"],
   ["#router", "Router"],
   ["#rigor", "Rigor"],
+  ["#desk", "Desk"],
   ["#live", "Live"],
   ["#data", "Your data"],
   ["#method", "Method"],
@@ -718,6 +720,10 @@ function App() {
 
           <Section id="rigor" kicker="Rigor" title="Would the number hold up?">
             <RigorModule />
+          </Section>
+
+          <Section id="desk" kicker="Desk" title="What an analyst does next.">
+            <DeskModule rates={rates} view={shown} route={route} />
           </Section>
 
           <Section id="live" kicker="Live" title="Score a stream, payment by payment.">
