@@ -16,7 +16,8 @@ With no file it runs on 56,962 real card payments (ULB and Worldline). A simulat
 - Shows where the fraud sits: slices, a lift chart and a regret matrix
 - Pins one policy and compares it with another, then exports the policy or an annotated file
 - Shows every amount in 30 currencies, rupees first
-- Live section: a simulated stream scored by a tree model, with a reason for every decision, attack injection and a review desk
+- Live section: a simulated stream scored by a tree model, with a reason for every decision, attack injection, a one-click simulated card-testing surge and a review desk
+- Saves a one-page risk memo (HTML, no links, amounts in the chosen currency with the rate source and date) to print or send
 
 ## Run
 

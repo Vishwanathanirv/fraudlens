@@ -3,7 +3,7 @@ import { byEffect, explain, loadModel, score, timeBatches, type BrowserModel, ty
 import { moneyFormat, rateBetween, type Rates } from "./engine/money";
 import type { Ring } from "@fraudlens/core";
 import { buildStream, clock, type Stream, type StreamEvent } from "./engine/stream";
-import { AttackReport, ChaosBar, Evasions, Incidents } from "./chaos";
+import { AttackReport, ChaosBar, Evasions, Incidents, SpikeStrip } from "./chaos";
 import { DriftGauges } from "./rigor";
 import { Inline, MoneyCtx, pct, useMoney, useNear, type Money } from "./ui";
 
@@ -121,6 +121,20 @@ export function LiveModule({ rates, view }: { rates: Rates | null; view: string 
               ))}
             </span>
           </div>
+          <div className="mt-6 text-[15px]">
+            <button
+              className="link"
+              onClick={() => {
+                setRate(24);
+                const r = stream.inject("card_testing");
+                setInjected(`${r.count} payments added`);
+                setRunning(true);
+              }}
+            >
+              Play a card-testing surge
+            </button>
+          </div>
+          {timing && <SpikeStrip events={events} scoreMicros={timing.score.median} />}
           <ChaosBar
             last={injected}
             onInject={(k) => {

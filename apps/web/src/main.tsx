@@ -10,12 +10,13 @@ import { LineChart, PaymentsChart, timeLabel } from "./charts";
 import { decodeRules, encodeRules } from "./engine/backtest";
 import { loadPublic, subset, totals, type Dataset } from "./engine/dataset";
 import { maturity, matureCut } from "./engine/maturity";
-import { DEFAULT_LIMITS, type Limits } from "./engine/monitor";
+import { DEFAULT_LIMITS, monitor as monitorOf, type Limits } from "./engine/monitor";
 import { compiles, forceOf, scoreField, type Rule } from "./engine/rules";
 import { decisionRecord } from "./engine/record";
 import { policyExport } from "./engine/policyExport";
 import { annotatedCsv } from "./engine/annotate";
 import { summaryReport } from "./engine/summaryReport";
+import { memoHtml } from "./engine/memo";
 import { drift as driftOf } from "./engine/drift";
 import { stability as stabilityOf } from "./engine/stability";
 import { CalibrationModule, CompareModule, DriftModule, MaturityModule, MonitorModule, RulesModule } from "./operations";
@@ -978,6 +979,17 @@ function App() {
     setTimeout(() => setCopied(null), 2500);
   };
 
+  const saveMemo = () => {
+    if (!d || !o) return;
+    const html = memoHtml({ d, o, r: regret(d, o, costs), costs, staffing, monitor: monitorOf(d, o, { cnpValues: null }), view: shown, k, fmt: money.fmt, rate: rates ? { source: rates.source, date: rates.date } : null, at: new Date() });
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `fraudlens-risk-memo-${new Date().toISOString().slice(0, 10)}.html`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   // Set when new data has been opened; the page then goes to the overview once that data is on screen.
   const [arrive, setArrive] = useState(0);
   useLayoutEffect(() => {
@@ -1180,6 +1192,9 @@ function App() {
             </button>
             <button className="link ml-8 mt-10 text-[15px]" onClick={() => void copySummary()}>
               {copied === "copied" ? "Copied" : copied === "saved" ? "Saved as a file" : "Copy the audit summary (Markdown)"}
+            </button>
+            <button className="link ml-8 mt-10 text-[15px]" onClick={saveMemo}>
+              Save the one-page risk memo (HTML)
             </button>
           </section>
 

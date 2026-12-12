@@ -24,6 +24,19 @@ export function ChaosBar({ onInject, last }: { onInject: (k: AttackKind) => void
   );
 }
 
+/** The newest card-testing surge as it unfolds: what was stopped and what got through, with the scoring time per payment. */
+export function SpikeStrip({ events, scoreMicros }: { events: StreamEvent[]; scoreMicros: number }) {
+  const m = useMoney();
+  const row = useMemo(() => tally(events).find((r) => r.kind === "card_testing") ?? null, [events]);
+  if (!row) return null;
+  return (
+    <p className="figure mt-4 text-[14px] text-ash" role="status" aria-label="Card-testing surge, so far">
+      Card-testing surge, simulated: {row.n} payments, {row.flagged} flagged, {m.fmt(row.stopped * m.k)} stopped,{" "}
+      <span className={row.through > 0 ? "text-lost" : ""}>{m.fmt(row.through * m.k)} got through</span>. Each payment scored in {scoreMicros < 10 ? scoreMicros.toFixed(1) : Math.round(scoreMicros)} µs on this device.
+    </p>
+  );
+}
+
 type Tally = { serial: number; kind: AttackKind; n: number; flagged: number; blocked: number; first: number; through: number; stopped: number; byRule: number; released: number };
 
 export function tally(events: StreamEvent[]): Tally[] {
