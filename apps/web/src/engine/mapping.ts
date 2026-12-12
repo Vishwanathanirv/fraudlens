@@ -197,7 +197,10 @@ export type BuildResult = { dataset: Dataset; skipped: number; firstBad?: number
 /** Turns a mapped table into a dataset, or throws an Error that says what to fix. */
 export function buildDataset(t: Table, m: Mapping, name: string, currency: string, opts: { dateOrder?: "auto" | DateOrder; onProgress?: (done: number, total: number) => void } = {}): BuildResult {
   const missing = REQUIRED.filter((f) => m[f] === undefined);
-  if (missing.length) throw new Error(`Choose a column for: ${missing.map((f) => FIELD_LABEL[f]).join(", ")}.`);
+  if (missing.length) {
+    const noScore = missing.includes("score") ? " FraudLens prices decisions on your model's risk score, so the file needs one: a number per payment, higher meaning riskier (0 to 1 works best). The template shows the layout." : "";
+    throw new Error(`Choose a column for: ${missing.map((f) => FIELD_LABEL[f]).join(", ")}.${noScore}`);
+  }
   const pans = cardNumberColumns(t);
   if (pans.length) throw new Error(`Column "${t.header[pans[0]]}" holds full card numbers. Remove it and open the file again; card numbers are never analysed.`);
 

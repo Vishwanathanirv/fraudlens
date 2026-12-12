@@ -87,3 +87,10 @@ describe("a file as Excel writes it to CSV", () => {
     expect(r.notes.join(" ")).not.toContain("could be");
   });
 });
+
+describe("a file with no risk score", () => {
+  it("says what the score is and why it is needed, instead of only naming the column", () => {
+    const t = parseTable("time,amount,fraud\n11/2/2026 9:14,1250,0\n11/2/2026 9:20,899.5,1");
+    expect(() => buildDataset(t, guessMapping(t.header), "plain.csv", "INR")).toThrow(/Choose a column for: Score\. FraudLens prices decisions on your model's risk score/);
+  });
+});
